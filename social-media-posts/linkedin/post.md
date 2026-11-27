@@ -22,6 +22,7 @@ A few things I'm proud of:
 ✅ Pure HTML, CSS and JavaScript: no framework, no backend, runs on any phone, tablet or smart TV
 
 🔗 Try the live demo: https://mediqueue-rabel.vercel.app
+💻 Code: https://github.com/rabelfatima1010-cmd/mediqueue
 Tip: open the TV screen and the patient view side by side, take a token, then press "Call next" on the doctor screen.
 
 This is my third project in a series of real business tools, after QR Dine (QR ordering for restaurants) and DocuFlow AI (AI invoice processing).

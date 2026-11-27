@@ -2,7 +2,7 @@
 
 Patients scan a QR code at the clinic (or open a link at home) to take a token. They see their live place in line, the estimated wait and the time their turn will come, so they can wait anywhere instead of in a crowded waiting room. When the doctor presses **Call next**, the patient's phone alerts them and the waiting-room TV shows the token with a chime and a voice announcement: *"Token A 17, please go to room 1."*
 
-### 🔗 [Try the live demo](https://mediqueue-rabel.vercel.app)
+### 🔗 [Try the live demo](https://mediqueue-rabel.vercel.app) · [Source code](https://github.com/rabelfatima1010-cmd/mediqueue)
 
 Tip: open the **waiting-room TV** and the **patient view** in two windows side by side, take a token, then press **Call next** on the doctor screen and watch everything update instantly. Add `?sample=1` to the link to load a busy sample day.
 
