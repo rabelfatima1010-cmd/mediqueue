@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MediQueue: smart token & queue system for clinics</title>
+<meta name="description" content="Patients take a token from their phone, see their live place in line and get called to the right room. Reception, doctor screen, waiting-room TV and owner dashboard.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e8a7e'/><text x='16' y='22' font-size='16' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold'>+</text></svg>">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="logo" href="#/"><i>+</i><span id="brandName">MediQueue</span></a>
+  <nav class="nav" id="nav">
+    <a href="#/patient">📱 Patient</a>
+    <a href="#/reception">🗂️ Reception</a>
+    <a href="#/doctor">🩺 Doctor</a>
+    <a href="#/display" target="_blank">📺 Waiting-room TV</a>
+    <a href="#/dashboard">📊 Dashboard</a>
+  </nav>
+  <span class="spacer"></span>
+  <span class="live" title="All open tabs update instantly"><b></b>Live sync</span>
+</header>
+<main id="app"></main>
+<footer class="credit">MediQueue demo · data stays in this browser · built by <a id="devLink" href="#" target="_blank" rel="noopener">Rabel Fatima</a></footer>
+
+<script>
+/* ================= SETTINGS ================= */
+const DEVELOPER = { name: 'Rabel Fatima', link: 'https://github.com/rabelfatima1010-cmd' };
+const PUBLIC_URL = 'https://mediqueue-rabel.vercel.app/'; // live demo link, used in the check-in QR code (blank = current page)
+
+/* ================= STATE & SYNC ================= */
+const KEY = 'mediqueue.v1';
+const bc = 'BroadcastChannel' in window ? new BroadcastChannel('mediqueue') : null;
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const today = () => new Date().toLocaleDateString('en-CA'); // local YYYY-MM-DD
+const uid = () => Math.random().toString(36).slice(2, 10);
+const MIN = 60000;
+
+function defaultState() {
+  return {
+    v: 1, day: today(), clinic: 'City Care Clinic',
+    doctors: [
+      { id: 'd1', name: 'Dr. Ayesha Khan', spec: 'General Physician', room: '1', prefix: 'A', avg: 8, onBreak: false },
+      { id: 'd2', name: 'Dr. Bilal Ahmed', spec: 'Paediatrics', room: '2', prefix: 'B', avg: 12, onBreak: false },
+      { id: 'd3', name: 'Dr. Sara Malik', spec: 'Dermatology', room: '3', prefix: 'C', avg: 10, onBreak: false },
+    ],
+    counters: {}, tokens: [], history: [],
+  };
+}
+function rollDay(s) {
+  if (s.day === today()) return s;
+  const done = s.tokens.filter(t => t.status === 'done');
+  s.history.push({ day: s.day, total: s.tokens.length, served: done.length });
+  s.history = s.history.slice(-30);
+  s.day = today(); s.tokens = []; s.counters = {};
+  return s;
+}
+function load() {
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v === 1) return rollDay(s); } catch (e) {}
+  return defaultState();
+}
+let S = load();
+function save(evt = {}) {
+  localStorage.setItem(KEY, JSON.stringify(S));
+  bc && bc.postMessage(evt);
+  render(true);
+}
+bc && (bc.onmessage = e => { S = load(); if (e.data && e.data.announce) onAnnounce(e.data.announce); render(); });
+addEventListener('storage', e => { if (e.key === KEY) { S = load(); render(); } });
+
+/* ================= QUEUE LOGIC ================= */
+const doc = id => S.doctors.find(d => d.id === id);
+const tok = id => S.tokens.find(t => t.id === id);
+const label = t => `${t.prefix}-${String(t.no).padStart(3, '0')}`;
+const serving = docId => S.tokens.find(t => t.doctorId === docId && t.status === 'serving');
+function queue(docId) {
+  // emergency first, then seniors, then arrival order; patients not yet at the clinic go after those who are
+  return S.tokens.filter(t => t.doctorId === docId && t.status === 'waiting')
+    .sort((a, b) => (b.priority - a.priority) || (b.arrived - a.arrived) || (a.createdAt - b.createdAt));
+}
+function avgConsult(docId) {
+  const d = S.tokens.filter(t => t.doctorId === docId && t.status === 'done' && t.startAt && t.doneAt);
+  if (d.length < 2) return doc(docId).avg;
+  const last = d.slice(-8); // rolling average of the most recent consultations
+  return Math.max(2, Math.round(last.reduce((s, t) => s + (t.doneAt - t.startAt), 0) / last.length / MIN));
+}
+function eta(t) {
+  const q = queue(t.doctorId), idx = q.findIndex(x => x.id === t.id);
+  const cur = serving(t.doctorId), avg = avgConsult(t.doctorId);
+  let mins = idx * avg;
+  if (cur) mins += Math.max(1, avg - Math.round((Date.now() - cur.startAt) / MIN));
+  if (doc(t.doctorId).onBreak) mins += 10;
+  return { ahead: idx + (cur ? 1 : 0), mins, at: new Date(Date.now() + mins * MIN), total: q.length };
+}
+function createToken({ name, phone, doctorId, priority = 0, source = 'online', arrived = true }) {
+  const d = doc(doctorId);
+  S.counters[doctorId] = (S.counters[doctorId] || 0) + 1;
+  const t = { id: uid(), no: S.counters[doctorId], prefix: d.prefix, doctorId, name: name.trim() || 'Patient', phone: phone || '',
+    priority: +priority, source, arrived: !!arrived, status: 'waiting', createdAt: Date.now() };
+  S.tokens.push(t);
+  return t;
+}
+function callNext(docId) {
+  const cur = serving(docId);
+  if (cur) { cur.status = 'done'; cur.doneAt = Date.now(); }
+  const q = queue(docId), next = q.find(t => t.arrived) || q[0];
+  if (!next) { save(); toast('Queue is empty'); return; }
+  next.status = 'serving'; next.calledAt = next.startAt = Date.now();
+  save({ announce: announcement(next) });
+}
+function announcement(t) { const d = doc(t.doctorId); return { id: t.id, label: label(t), room: d.room, doctor: d.name, at: Date.now() }; }
+
+/* ================= SOUND & VOICE ================= */
+let audioCtx;
+function chime() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    [660, 880, 990].forEach((f, i) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain(), t0 = audioCtx.currentTime + i * 0.18;
+      o.frequency.value = f; o.type = 'sine';
+      g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.3, t0 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.5);
+      o.connect(g).connect(audioCtx.destination); o.start(t0); o.stop(t0 + 0.55);
+    });
+  } catch (e) {}
+}
+function speak(text) {
+  if (!('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text); u.rate = 0.9;
+  setTimeout(() => speechSynthesis.speak(u), 600);
+}
+let tvReady = false, lastFlash = null;
+function onAnnounce(a) {
+  if (route() === 'display' && tvReady) {
+    chime();
+    speak(`Token ${a.label.replace('-', ' ').replace(/\b0+/, '')}, please go to room ${a.room}`);
+    lastFlash = { id: a.id, until: Date.now() + 4000 };
+  }
+  if (route() === 'patient' && myTokenId() === a.id) { chime(); navigator.vibrate && navigator.vibrate([300, 120, 300]); }
+}
+
+/* ================= UI HELPERS ================= */
+function toast(msg) { const el = document.createElement('div'); el.className = 'toast'; el.textContent = msg; document.body.append(el); setTimeout(() => el.remove(), 2400); }
+const fmtTime = d => new Date(d).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const ago = ms => { const m = Math.round((Date.now() - ms) / MIN); return m < 1 ? 'just now' : m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${m % 60}m`; };
+const prioPill = p => p === 2 ? '<span class="pill p2">Emergency</span>' : p === 1 ? '<span class="pill p1">Senior 60+</span>' : '';
+const statusPill = t => `<span class="pill ${t.status}">${{ waiting: 'Waiting', serving: 'In consultation', done: 'Done', noshow: 'No-show', cancelled: 'Cancelled' }[t.status]}</span>`;
+const docOptions = (sel) => S.doctors.map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.name)} · ${esc(d.spec)} (Room ${esc(d.room)})</option>`).join('');
+const route = () => (location.hash.replace(/^#\/?/, '').split('?')[0] || 'home');
+const myTokenId = () => localStorage.getItem('mediqueue.my.' + S.day);
+const ui = { docId: sessionStorage.getItem('mq.doc') || 'd1', recFilter: 'all', patientDoc: null, patientHere: true, senior: false };
+
+/* ================= VIEWS ================= */
+const views = {
+home() {
+  const waiting = S.tokens.filter(t => t.status === 'waiting').length;
+  return `
+  <section class="hero">
+    <div>
+      <span class="pill serving">For clinics, hospitals & labs</span>
+      <h1 style="margin-top:12px">No more crowded waiting rooms. <em>Wait from anywhere.</em></h1>
+      <p>Patients scan a QR code or open a link to take a token, see their live place in line and estimated time, and get called to the right room on their phone and the waiting-room TV. Reception, doctors and the owner each get their own screen.</p>
+      <div class="row" style="flex:none;margin-top:18px;gap:10px">
+        <a class="btn primary" href="#/patient" style="flex:none">Take a token</a>
+        <a class="btn" href="#/doctor" style="flex:none">Open doctor screen</a>
+      </div>
+      <div class="stats">
+        <div><b class="mono">${S.tokens.length}</b><span>tokens today</span></div>
+        <div><b class="mono">${waiting}</b><span>waiting now</span></div>
+        <div><b class="mono">${S.doctors.length}</b><span>doctors on duty</span></div>
+      </div>
+    </div>
+    <div class="mini-board">
+      <div class="small" style="color:#8fb7bf;text-transform:uppercase;letter-spacing:.1em;margin-bottom:6px">Now serving</div>
+      ${S.doctors.map(d => { const c = serving(d.id); return `<div class="r"><span>Room ${esc(d.room)} · ${esc(d.name)}</span><b>${c ? label(c) : '—'}</b></div>`; }).join('')}
+    </div>
+  </section>
+  <div class="tip">💡 <b>Try it live:</b> open the <a href="#/display" target="_blank">waiting-room TV</a> in a new window and the <a href="#/patient" target="_blank">patient view</a> in another. Take a token, then press <b>Call next</b> on the doctor screen and watch both update instantly, with a voice announcement on the TV. ${S.tokens.length ? '' : `Or <a href="#" onclick="loadSample();return false">load sample patients</a> to see a busy day.`}</div>
+  <div class="grid g3 views">
+    ${[['📱', 'patient', 'Patient', 'Take a token, see place in line and ETA, get alerted when it is your turn, rate the visit.'],
+       ['🗂️', 'reception', 'Reception', 'Add walk-ins, mark arrivals, set emergency or senior priority, print the check-in QR.'],
+       ['🩺', 'doctor', 'Doctor', 'One tap to complete and call the next patient, recall, no-show, take a break.'],
+       ['📺', 'display', 'Waiting-room TV', 'Big “now serving” board per room with chime and voice announcements.'],
+       ['📊', 'dashboard', 'Owner dashboard', 'Patients per hour, average wait, consultation time, no-shows, ratings.'],
+       ['⚙️', 'dashboard', 'Settings', 'Clinic name, doctors, rooms, token letters, average consultation time.']]
+      .map(([i, r, h, p]) => `<a class="card" href="#/${r}" ${r === 'display' ? 'target="_blank"' : ''}><div class="ico">${i}</div><h3>${h}</h3><div class="muted small">${p}</div></a>`).join('')}
+  </div>`;
+},
+
+patient() {
+  const t = tok(myTokenId());
+  if (!t || t.status === 'cancelled') return patientForm();
+  const d = doc(t.doctorId);
+  if (t.status === 'serving') return `<div class="phone"><div class="card ticket turn">
+      <div style="font-weight:700;letter-spacing:.1em">IT'S YOUR TURN</div>
+      <div class="no">${label(t)}</div>
+      <h2 style="font-size:1.6rem">Please go to Room ${esc(d.room)}</h2>
+      <div>${esc(d.name)} is ready for you</div></div></div>`;
+  if (t.status === 'done' || t.status === 'noshow') return `<div class="phone"><div class="card ticket">
+      <div class="muted">${t.status === 'done' ? 'Visit complete' : 'You missed your turn'}</div>
+      <div class="no" style="font-size:2.6rem">${label(t)}</div>
+      ${t.status === 'done' ? (t.rating ? `<p>Thank you for your feedback! ${'★'.repeat(t.rating)}</p>` : `
+        <h3>How was your visit with ${esc(d.name)}?</h3>
+        <div class="stars">${[5, 4, 3, 2, 1].map(n => `<button onclick="rate('${t.id}',${n})" title="${n} stars">★</button>`).join('')}</div>`) :
+        '<p class="muted">Please contact reception to be added back to the queue.</p>'}
+      <button class="btn" onclick="newToken()">Take a new token</button></div></div>`;
+  const e = eta(t), cur = serving(t.doctorId), pct = e.total ? Math.round(100 * (1 - e.ahead / (e.total + (cur ? 1 : 0)))) : 100;
+  return `<div class="phone">
+    <div class="card ticket">
+      <div class="muted small">${esc(S.clinic)} · ${esc(d.name)}, Room ${esc(d.room)}</div>
+      <div class="no">${label(t)}</div>
+      <div>${statusPill(t)} ${prioPill(t.priority)} ${t.arrived ? '' : '<span class="pill away">Not at clinic yet</span>'}</div>
+      <div class="kv">
+        <div><b class="mono">${e.ahead}</b><span>ahead of you</span></div>
+        <div><b class="mono">~${e.mins}m</b><span>estimated wait</span></div>
+        <div><b class="mono">${fmtTime(e.at)}</b><span>your turn around</span></div>
+      </div>
+      <div class="bar"><i style="width:${Math.max(4, pct)}%"></i></div>
+      <div class="small muted">Now serving: <b>${cur ? label(cur) : '—'}</b>${d.onBreak ? ' · doctor is on a short break' : ''}</div>
+      ${!t.arrived ? `<p class="small" style="margin:14px 0 0">${e.mins > 20 ? `No need to come yet. Leave about <b>${Math.max(0, e.mins - 20)} min</b> from now.` : 'Your turn is coming up. Please head to the clinic now.'}</p>` : ''}
+    </div>
+    <div class="row" style="margin-top:12px">
+      ${!t.arrived ? `<button class="btn primary" onclick="arrive('${t.id}')">I'm at the clinic</button>` : ''}
+      <button class="btn danger" onclick="cancelMine('${t.id}')">Cancel token</button>
+    </div>
+    <p class="small muted center">This page updates by itself. Keep it open and we'll alert you when it's your turn.</p>
+  </div>`;
+},
+
+display() {
+  const now = new Date();
+  return `<div class="tvwrap">
+    ${tvReady ? '' : `<div class="overlay"><div><h1>📺 Waiting-room display</h1><p style="color:#8fb7bf">Put this window full screen on the TV. Click once so the browser allows sound and voice.</p><button class="btn primary" onclick="startTv()">Start display</button></div></div>`}
+    <div class="tvhead"><h1>${esc(S.clinic)}</h1><div class="clock">${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div></div>
+    <div class="tvgrid">
+      ${S.doctors.map(d => { const c = serving(d.id), q = queue(d.id);
+        const flash = c && lastFlash && lastFlash.id === c.id && Date.now() < lastFlash.until;
+        return `<div class="tvcard ${flash ? 'flash' : ''}">
+          <div class="room">Room ${esc(d.room)}</div><div class="doc">${esc(d.name)} <span style="color:#8fb7bf;font-weight:500;font-size:1rem">· ${esc(d.spec)}</span></div>
+          <div class="lbl">Now serving</div>
+          ${d.onBreak ? '<div class="big idle">On break</div>' : c ? `<div class="big">${label(c)}</div>` : '<div class="big idle">—</div>'}
+          <div class="lbl" style="margin-top:12px">Next</div>
+          <div class="next">${q.slice(0, 4).map(t => `<span>${label(t)}</span>`).join('') || '<span style="background:none;color:#3f6b74">No one waiting</span>'}</div>
+        </div>`; }).join('')}
+    </div>
+    <div class="tvfoot"><span>Scan the QR code at reception to take a token and wait from anywhere</span><span>Powered by MediQueue</span></div>
+  </div>`;
+},
+
+reception() {
+  const f = ui.recFilter;
+  const list = S.tokens.filter(t => (f === 'all' ? ['waiting', 'serving'].includes(t.status) : f === 'closed' ? !['waiting', 'serving'].includes(t.status) : t.doctorId === f && ['waiting', 'serving'].includes(t.status)))
+    .sort((a, b) => (a.status === 'serving' ? -1 : 0) - (b.status === 'serving' ? -1 : 0) || (b.priority - a.priority) || (a.createdAt - b.createdAt));
+  return `<div class="grid side">
+    <div class="grid" style="align-content:start">
+      <form class="card" onsubmit="addWalkin(event)">
+        <h2>Add walk-in patient</h2>
+        <label>Patient name</label><input name="name" required placeholder="e.g. Ahmed Raza">
+        <label>Phone (for SMS/WhatsApp alerts)</label><input name="phone" placeholder="03xx xxxxxxx">
+        <label>Doctor</label><select name="doctorId">${docOptions(ui.docId)}</select>
+        <label>Priority</label><select name="priority"><option value="0">Normal</option><option value="1">Senior citizen (60+)</option><option value="2">Emergency</option></select>
+        <button class="btn primary big" style="margin-top:16px">Issue token</button>
+      </form>
+      <div class="card">
+        <h2>Check-in QR code</h2>
+        <div class="qrbox"><div id="qr"></div><div class="small muted">Print this for the reception desk and entrance. Patients scan it to take a token from their own phone. <br><button class="btn sm" style="margin-top:8px" onclick="printQr()" type="button">🖨️ Print poster</button></div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h2>Queue</h2>
+        <select style="width:auto" onchange="ui.recFilter=this.value;render()">
+          <option value="all" ${f === 'all' ? 'selected' : ''}>All doctors (active)</option>
+          ${S.doctors.map(d => `<option value="${d.id}" ${f === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}
+          <option value="closed" ${f === 'closed' ? 'selected' : ''}>Completed / cancelled</option>
+        </select></div>
+      ${list.length ? `<table><thead><tr><th>Token</th><th>Patient</th><th>Doctor</th><th>Status</th><th>Waiting</th><th></th></tr></thead><tbody>
+        ${list.map(t => `<tr>
+          <td class="tok">${label(t)}</td>
+          <td>${esc(t.name)}<div class="small muted">${t.source === 'online' ? '📱 Online' : '🚶 Walk-in'}${t.phone ? ' · ' + esc(t.phone) : ''}</div></td>
+          <td class="small">${esc(doc(t.doctorId).name)}</td>
+          <td>${statusPill(t)} ${prioPill(t.priority)} ${t.status === 'waiting' && !t.arrived ? '<span class="pill away">Not arrived</span>' : ''}</td>
+          <td class="small mono">${t.status === 'waiting' ? ago(t.createdAt) : t.status === 'serving' ? 'in room' : fmtTime(t.doneAt || t.createdAt)}</td>
+          <td style="text-align:right;white-space:nowrap">${t.status === 'waiting' ? `
+            ${!t.arrived ? `<button class="btn sm" onclick="arrive('${t.id}')">Arrived</button>` : ''}
+            ${t.priority < 2 ? `<button class="btn sm warn" title="Raise priority" onclick="bump('${t.id}')">↑</button>` : ''}
+            <button class="btn sm danger" onclick="cancelTok('${t.id}')">✕</button>` : ''}</td>
+        </tr>`).join('')}</tbody></table>` : `<div class="empty">No patients here yet. Add a walk-in, or <a href="#" onclick="loadSample();return false">load sample patients</a>.</div>`}
+    </div>
+  </div>`;
+},
+
+doctor() {
+  const d = doc(ui.docId) || S.doctors[0]; ui.docId = d.id;
+  const c = serving(d.id), q = queue(d.id);
+  const done = S.tokens.filter(t => t.doctorId === d.id && t.status === 'done');
+  return `<div class="grid side">
+    <div class="grid" style="align-content:start">
+      <div class="card">
+        <label style="margin-top:0">Signed in as</label>
+        <select onchange="ui.docId=this.value;sessionStorage.setItem('mq.doc',this.value);render()">${docOptions(d.id)}</select>
+        <div class="row small muted" style="margin-top:12px"><span>✅ ${done.length} seen today</span><span>⏱️ ~${avgConsult(d.id)} min / patient</span></div>
+      </div>
+      <div class="card now">
+        <div class="muted small" style="text-transform:uppercase;letter-spacing:.08em;font-weight:700">${d.onBreak ? 'On break' : c ? 'In consultation' : 'Room ' + esc(d.room) + ' is free'}</div>
+        <div class="no" style="margin:8px 0">${c ? label(c) : '—'}</div>
+        ${c ? `<div><b>${esc(c.name)}</b> ${prioPill(c.priority)}</div><div class="small muted">started ${ago(c.startAt)} ago · waited ${Math.max(0, Math.round((c.startAt - c.createdAt) / MIN))} min</div>` : '<div class="muted small">Press “Call next” when you are ready</div>'}
+        <div class="actions">
+          <button class="btn primary big" onclick="callNext('${d.id}')" ${!q.length && !c ? 'disabled' : ''}>${c ? (q.length ? '✓ Complete & call next' : '✓ Complete') : '📣 Call next'}</button>
+          <button class="btn" onclick="recall('${d.id}')" ${c ? '' : 'disabled'}>🔁 Recall</button>
+          <button class="btn danger" onclick="noShow('${d.id}')" ${c ? '' : 'disabled'}>No-show</button>
+          <button class="btn" style="grid-column:1/-1" onclick="toggleBreak('${d.id}')">${d.onBreak ? '▶️ Back from break' : '☕ Take a break'}</button>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h2>Up next (${q.length})</h2><span class="small muted">Emergency and seniors first; patients not yet at the clinic are skipped automatically</span></div>
+      ${q.length ? `<table><thead><tr><th>#</th><th>Token</th><th>Patient</th><th></th><th>Waiting</th></tr></thead><tbody>
+        ${q.map((t, i) => `<tr><td class="muted">${i + 1}</td><td class="tok">${label(t)}</td><td>${esc(t.name)}</td><td>${prioPill(t.priority)} ${t.arrived ? '' : '<span class="pill away">Not arrived</span>'}</td><td class="small mono">${ago(t.createdAt)}</td></tr>`).join('')}
+      </tbody></table>` : '<div class="empty">No one is waiting. Enjoy the quiet ☕</div>'}
+    </div>
+  </div>`;
+},
+
+dashboard() {
+  const T = S.tokens, done = T.filter(t => t.status === 'done'), ns = T.filter(t => t.status === 'noshow');
+  const called = T.filter(t => t.startAt);
+  const avgWait = called.length ? Math.round(called.reduce((s, t) => s + (t.startAt - t.createdAt), 0) / called.length / MIN) : 0;
+  const avgCon = done.length ? Math.round(done.reduce((s, t) => s + (t.doneAt - t.startAt), 0) / done.length / MIN) : 0;
+  const rated = T.filter(t => t.rating).sort((a, b) => a.doneAt - b.doneAt), avgRating = rated.length ? (rated.reduce((s, t) => s + t.rating, 0) / rated.length).toFixed(1) : '—';
+  const online = T.filter(t => t.source === 'online').length;
+  const closed = done.length + ns.length;
+  // patients per hour
+  const hours = {}; T.forEach(t => { const h = new Date(t.createdAt).getHours(); hours[h] = (hours[h] || 0) + 1; });
+  const hs = Object.keys(hours).map(Number); const h0 = hs.length ? Math.min(...hs, 9) : 9, h1 = Math.max(...hs, h0 + 5, new Date().getHours());
+  const max = Math.max(1, ...Object.values(hours)), W = 640, H = 200, n = h1 - h0 + 1, bw = W / n;
+  const bars = Array.from({ length: n }, (_, i) => { const h = h0 + i, v = hours[h] || 0, bh = (v / max) * (H - 40);
+    return `<rect x="${i * bw + 6}" y="${H - 22 - bh}" width="${bw - 12}" height="${bh}" rx="5" fill="#0e8a7e"><title>${v} patients</title></rect>
+      ${v ? `<text x="${i * bw + bw / 2}" y="${H - 27 - bh}" text-anchor="middle" font-size="11" fill="#5d7480">${v}</text>` : ''}
+      <text x="${i * bw + bw / 2}" y="${H - 6}" text-anchor="middle" font-size="11" fill="#5d7480">${h % 12 || 12}${h < 12 ? 'a' : 'p'}</text>`; }).join('');
+  return `
+  <div class="card-h"><h1 style="margin:0">Today at ${esc(S.clinic)}</h1><span class="muted">${new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</span></div>
+  <div class="kpis">
+    <div class="card kpi"><span>Patients today</span><b>${T.length}</b><small>${online} took a token online (${T.length ? Math.round(100 * online / T.length) : 0}%)</small></div>
+    <div class="card kpi"><span>Average wait</span><b>${avgWait} min</b><small>from token to consultation</small></div>
+    <div class="card kpi"><span>Average consultation</span><b>${avgCon} min</b><small>${done.length} patients seen</small></div>
+    <div class="card kpi"><span>Patient rating</span><b>${avgRating}${rated.length ? ' ★' : ''}</b><small>${rated.length} reviews · ${closed ? Math.round(100 * ns.length / closed) : 0}% no-shows</small></div>
+  </div>
+  <div class="grid g2">
+    <div class="card chart"><h2>Patients per hour</h2><svg viewBox="0 0 ${W} ${H}">${bars}</svg></div>
+    <div class="card"><h2>Doctors</h2>
+      <table><thead><tr><th>Doctor</th><th>Seen</th><th>Waiting</th><th>Avg consult</th><th>Rating</th></tr></thead><tbody>
+      ${S.doctors.map(d => { const mine = T.filter(t => t.doctorId === d.id), r = mine.filter(t => t.rating);
+        return `<tr><td><b>${esc(d.name)}</b><div class="small muted">${esc(d.spec)} · Room ${esc(d.room)}</div></td><td class="mono">${mine.filter(t => t.status === 'done').length}</td><td class="mono">${queue(d.id).length}</td><td class="mono">${avgConsult(d.id)} min</td><td>${r.length ? (r.reduce((s, t) => s + t.rating, 0) / r.length).toFixed(1) + ' ★' : '—'}</td></tr>`; }).join('')}
+      </tbody></table></div>
+  </div>
+  <div class="grid g2" style="margin-top:18px">
+    <div class="card"><h2>Settings</h2>
+      <label>Clinic name</label><input value="${esc(S.clinic)}" onchange="S.clinic=this.value;save()">
+      <label>Doctors</label>
+      <table><thead><tr><th>Name</th><th>Specialty</th><th>Room</th><th>Letter</th><th>Min</th><th></th></tr></thead><tbody>
+      ${S.doctors.map((d, i) => `<tr>
+        <td><input value="${esc(d.name)}" onchange="setDoc(${i},'name',this.value)"></td>
+        <td><input value="${esc(d.spec)}" onchange="setDoc(${i},'spec',this.value)"></td>
+        <td><input style="width:54px" value="${esc(d.room)}" onchange="setDoc(${i},'room',this.value)"></td>
+        <td><input style="width:48px" maxlength="2" value="${esc(d.prefix)}" onchange="setDoc(${i},'prefix',this.value.toUpperCase())"></td>
+        <td><input style="width:58px" type="number" min="2" max="60" value="${d.avg}" onchange="setDoc(${i},'avg',+this.value||8)"></td>
+        <td>${S.doctors.length > 1 ? `<button class="btn sm danger" onclick="removeDoc(${i})">✕</button>` : ''}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="row" style="margin-top:14px">
+        <button class="btn" onclick="addDoc()">+ Add doctor</button>
+        <button class="btn" onclick="loadSample()">Load sample day</button>
+        <button class="btn danger" onclick="resetAll()">Reset demo</button>
+      </div>
+    </div>
+    <div class="card"><h2>Latest feedback</h2>
+      ${rated.slice(-6).reverse().map(t => `<div class="fb"><b style="color:#f5a623">${'★'.repeat(t.rating)}</b><span style="color:#cfd9dc">${'★'.repeat(5 - t.rating)}</span> <span class="small muted">· ${esc(t.name)} · ${esc(doc(t.doctorId)?.name || '')} · ${fmtTime(t.doneAt)}</span></div>`).join('') || '<div class="empty">Ratings from patients appear here.</div>'}
+      ${S.history.length ? `<h3 style="margin-top:16px">Previous days</h3>${S.history.slice(-5).reverse().map(h => `<div class="small">${h.day}: ${h.served} seen of ${h.total}</div>`).join('')}` : ''}
+    </div>
+  </div>`;
+},
+};
+
+function patientForm() {
+  const sel = ui.patientDoc || S.doctors[0].id;
+  return `<div class="phone"><form class="card" onsubmit="takeToken(event)">
+    <div class="center"><div class="logo" style="justify-content:center"><i>+</i>${esc(S.clinic)}</div>
+    <p class="muted small">Take a token and wait wherever you like. We'll show your place in line and tell you when to come in.</p></div>
+    <label>Choose a doctor</label>
+    ${S.doctors.map(d => { const q = queue(d.id).length, w = q * avgConsult(d.id);
+      return `<div class="docopt ${d.id === sel ? 'on' : ''}" onclick="ui.patientDoc='${d.id}';render()">
+        <div><b>${esc(d.name)}</b><div class="small muted">${esc(d.spec)} · Room ${esc(d.room)}</div></div>
+        <div style="text-align:right"><b class="mono">${q}</b> <span class="small muted">waiting</span><div class="small muted">${d.onBreak ? 'on break' : '~' + w + ' min'}</div></div></div>`; }).join('')}
+    <label>Your name</label><input name="name" required placeholder="Full name" autocomplete="name">
+    <label>Phone number <span class="muted">(optional)</span></label><input name="phone" inputmode="tel" placeholder="03xx xxxxxxx">
+    <label>Where are you now?</label>
+    <div class="seg"><button type="button" class="${ui.patientHere ? 'on' : ''}" onclick="ui.patientHere=true;render()">At the clinic</button><button type="button" class="${ui.patientHere ? '' : 'on'}" onclick="ui.patientHere=false;render()">Coming from home</button></div>
+    <label class="check"><input type="checkbox" name="senior" ${ui.senior ? 'checked' : ''} onchange="ui.senior=this.checked"> I am 60 or older (priority queue)</label>
+    <button class="btn primary big" style="margin-top:18px">Get my token</button>
+  </form></div>`;
+}
+
+/* ================= ACTIONS ================= */
+function takeToken(e) {
+  e.preventDefault(); const f = new FormData(e.target);
+  const t = createToken({ name: f.get('name'), phone: f.get('phone'), doctorId: ui.patientDoc || S.doctors[0].id, priority: f.get('senior') ? 1 : 0, source: 'online', arrived: ui.patientHere });
+  localStorage.setItem('mediqueue.my.' + S.day, t.id); save(); toast(`Your token is ${label(t)}`);
+}
+function newToken() { localStorage.removeItem('mediqueue.my.' + S.day); render(true); }
+function addWalkin(e) {
+  e.preventDefault(); const f = new FormData(e.target);
+  const t = createToken({ name: f.get('name'), phone: f.get('phone'), doctorId: f.get('doctorId'), priority: f.get('priority'), source: 'walkin', arrived: true });
+  ui.docId = f.get('doctorId'); e.target.reset(); e.target.doctorId.value = ui.docId;
+  save(); toast(`Token ${label(t)} issued to ${t.name}`);
+}
+function arrive(id) { tok(id).arrived = true; save(); }
+function bump(id) { const t = tok(id); t.priority = Math.min(2, t.priority + 1); save(); }
+function cancelTok(id) { if (confirm('Cancel this token?')) { tok(id).status = 'cancelled'; save(); } }
+function cancelMine(id) { if (confirm('Cancel your token? You will lose your place in line.')) { tok(id).status = 'cancelled'; newToken(); save(); } }
+function recall(docId) { const c = serving(docId); if (c) { save({ announce: announcement(c) }); toast(`Recalled ${label(c)}`); } }
+function noShow(docId) { const c = serving(docId); if (c) { c.status = 'noshow'; c.doneAt = Date.now(); save(); } }
+function toggleBreak(docId) { const d = doc(docId); d.onBreak = !d.onBreak; save(); }
+function rate(id, n) { tok(id).rating = n; save(); }
+function setDoc(i, k, v) { S.doctors[i][k] = v; save(); }
+function addDoc() { const n = S.doctors.length + 1; S.doctors.push({ id: 'd' + uid(), name: 'Dr. New Doctor', spec: 'Specialty', room: String(n), prefix: String.fromCharCode(64 + n), avg: 10, onBreak: false }); save(); }
+function removeDoc(i) { const d = S.doctors[i]; if (S.tokens.some(t => t.doctorId === d.id && ['waiting', 'serving'].includes(t.status))) return toast('This doctor still has patients waiting'); if (confirm(`Remove ${d.name}?`)) { S.doctors.splice(i, 1); save(); } }
+function resetAll() { if (confirm('Clear all tokens and settings?')) { localStorage.removeItem('mediqueue.my.' + S.day); S = defaultState(); save(); } }
+function startTv() { tvReady = true; chime(); render(); document.documentElement.requestFullscreen?.().catch(() => {}); }
+function printQr() {
+  const w = open('', '_blank'); if (!w) return;
+  w.document.write(`<html><head><title>Check-in QR</title></head><body style="font-family:system-ui;text-align:center;padding:40px"><h1 style="font-size:40px;margin:0">${esc(S.clinic)}</h1><p style="font-size:22px">Skip the line. Scan to take your token</p><div style="width:360px;margin:20px auto">${qrSvg()}</div><p style="font-size:18px;color:#555">Wait from anywhere. We'll tell you when it's your turn.</p><script>setTimeout(()=>print(),300)<\/script></body></html>`);
+  w.document.close();
+}
+const checkinUrl = () => (PUBLIC_URL || location.href.split('#')[0]) + '#/patient';
+function qrSvg() {
+  if (!window.qrcode) return `<div class="small">${esc(checkinUrl())}</div>`;
+  const q = qrcode(0, 'M'); q.addData(checkinUrl()); q.make(); return q.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
+}
+function loadSample() {
+  const names = ['Ahmed Raza', 'Fatima Noor', 'Usman Tariq', 'Hina Shah', 'Ali Hassan', 'Zainab Akhtar', 'Hamza Iqbal', 'Maryam Javed', 'Omar Farooq', 'Sana Butt', 'Bilal Qureshi', 'Ayesha Siddiqui', 'Imran Ali', 'Nadia Hussain', 'Kashif Mehmood', 'Rabia Anwar', 'Saad Khan', 'Mehwish Rana', 'Faisal Sheikh', 'Amna Riaz', 'Tariq Jamil', 'Iqra Aslam', 'Danish Malik', 'Sobia Nawaz', 'Waqas Ahmed', 'Komal Zafar', 'Junaid Khan', 'Saima Yousaf', 'Adnan Saleem', 'Lubna Haider', 'Shahid Afridi', 'Noor Fatima', 'Asad Mirza', 'Hira Baig'];
+  S.tokens = []; S.counters = {};
+  const now = Date.now(), start = now - 4 * 60 * MIN; let k = 0;
+  S.doctors.forEach(d => {
+    let clock = start + Math.random() * 10 * MIN, t0 = start;
+    const count = 18 + Math.floor(Math.random() * 6);
+    for (let i = 0; i < count; i++) {
+      t0 += (d.avg * 0.7 + Math.random() * d.avg * 0.6) * MIN; if (t0 > now - 2 * MIN) break;
+      const t = createToken({ name: names[k++ % names.length], phone: '03' + Math.floor(100000000 + Math.random() * 899999999), doctorId: d.id,
+        priority: Math.random() < 0.12 ? 1 : 0, source: Math.random() < 0.6 ? 'online' : 'walkin', arrived: true });
+      t.createdAt = t0;
+      const startAt = Math.max(clock, t0 + 3 * MIN), dur = (d.avg + (Math.random() * 6 - 3)) * MIN;
+      if (startAt + dur < now - 1 * MIN) {
+        if (Math.random() < 0.06) { t.status = 'noshow'; t.startAt = startAt; t.doneAt = startAt; clock = startAt + MIN; continue; }
+        t.status = 'done'; t.calledAt = t.startAt = startAt; t.doneAt = startAt + dur; clock = t.doneAt;
+        if (Math.random() < 0.55) t.rating = Math.random() < 0.7 ? 5 : Math.random() < 0.7 ? 4 : 3;
+      }
+    }
+    // whoever is still waiting from earlier is now in the room
+    const cur = S.tokens.find(t => t.doctorId === d.id && t.status === 'waiting');
+    if (cur) { cur.status = 'serving'; cur.calledAt = cur.startAt = Math.max(cur.createdAt + 3 * MIN, now - 4 * MIN); }
+    for (let i = 0; i < 2 + Math.floor(Math.random() * 3); i++) {
+      const t = createToken({ name: names[k++ % names.length], phone: '', doctorId: d.id, priority: i === 0 && Math.random() < 0.3 ? 1 : 0, source: 'online', arrived: Math.random() < 0.6 });
+      t.createdAt = now - (12 - i * 3) * MIN;
+    }
+    if (!serving(d.id)) { const c = queue(d.id).find(t => t.arrived) || queue(d.id)[0]; c.status = 'serving'; c.calledAt = c.startAt = now - 3 * MIN; c.createdAt = Math.min(c.createdAt, now - 15 * MIN); }
+  });
+  save(); toast('Sample day loaded');
+}
+
+/* ================= RENDER ================= */
+let lastRoute = null;
+function render(force = false) {
+  const r = route(), app = $('#app');
+  document.body.classList.toggle('tv', r === 'display');
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#/' + r));
+  $('#brandName').textContent = 'MediQueue';
+  const active = document.activeElement, keep = active && active.name && app.contains(active) ? { name: active.name, val: active.value, start: active.selectionStart } : null;
+  const sameView = r === lastRoute; lastRoute = r;
+  // don't wipe what someone has typed into a form (live updates and toggles re-draw the page)
+  if (sameView && (r === 'patient' || r === 'reception')) {
+    const vals = {}; app.querySelectorAll('input[name],select[name]').forEach(el => vals[el.name] = el.type === 'checkbox' ? el.checked : el.value);
+    app.innerHTML = (views[r] || views.home)();
+    app.querySelectorAll('input[name],select[name]').forEach(el => { if (el.name in vals) el.type === 'checkbox' ? el.checked = vals[el.name] : el.value = vals[el.name]; });
+    const el = keep && app.querySelector(`[name="${keep.name}"]`); if (el) { el.focus(); try { el.setSelectionRange(keep.start, keep.start); } catch (e) {} }
+  } else if (force || r !== 'dashboard' || !app.contains(active)) {
+    app.innerHTML = (views[r] || views.home)();
+  }
+  if (r === 'reception' && $('#qr')) $('#qr').innerHTML = qrSvg();
+}
+$('#devLink').textContent = DEVELOPER.name; $('#devLink').href = DEVELOPER.link;
+addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
+addEventListener('load', render);
+// refresh clocks, waiting times and ETAs (the TV more often)
+let tick = 0;
+setInterval(() => { tick++; if (route() === 'display' || tick % 3 === 0) render(); }, 5000);
+if (new URLSearchParams(location.search).get('sample') === '1' && !S.tokens.length) loadSample();
+render();
+</script>
+</body>
+</html>
