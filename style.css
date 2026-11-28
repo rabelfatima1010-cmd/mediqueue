@@ -172,3 +172,6 @@ body.tv footer.credit{display:none}
 .phonecard .qr{width:150px;height:150px}
 .phonecard h2{margin-bottom:6px}
 @media(max-width:600px){.phonecard .qrbox{flex-direction:column;align-items:flex-start}}
+.ai-note{margin-top:10px;font-size:.85rem;color:var(--brand-d);background:var(--brand-l);border-radius:10px;padding:7px 10px}
+.ai-card{border-color:var(--brand)}
+.ai-card .kpi{background:var(--bg);border-radius:12px}

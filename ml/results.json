@@ -1,0 +1,67 @@
+{
+  "train_days": 600,
+  "test_days": 150,
+  "train_rows": 215564,
+  "test_rows": 56599,
+  "test_mean_wait": 33.7,
+  "models": {
+    "Old formula (people ahead x average)": {
+      "mae": 12.92,
+      "median_ae": 8.0,
+      "p90_ae": 32.0,
+      "within_5": 39.4,
+      "bias": -6.5
+    },
+    "Linear regression": {
+      "mae": 12.31,
+      "median_ae": 9.05,
+      "p90_ae": 27.06,
+      "within_5": 28.1,
+      "bias": -0.14
+    },
+    "Gradient boosting (MediQueue AI)": {
+      "mae": 10.35,
+      "median_ae": 6.67,
+      "p90_ae": 23.98,
+      "within_5": 41.1,
+      "bias": -2.67
+    }
+  },
+  "range_coverage": 79.8,
+  "range_width": 34.5,
+  "by_ahead": {
+    "0-2 ahead": {
+      "rows": 27819,
+      "old_mae": 8.88,
+      "ai_mae": 7.3
+    },
+    "3-5 ahead": {
+      "rows": 19625,
+      "old_mae": 14.62,
+      "ai_mae": 11.93
+    },
+    "6+ ahead": {
+      "rows": 9155,
+      "old_mae": 21.55,
+      "ai_mae": 16.23
+    }
+  },
+  "improvement_pct": 20,
+  "feature_importance": {
+    "rule_eta": 0.612,
+    "ahead_arrived": 0.111,
+    "self_arrived": 0.074,
+    "min_since_token": 0.053,
+    "pos": 0.047,
+    "hour": 0.034,
+    "cfg_avg": 0.023,
+    "queue_len": 0.014,
+    "roll_avg": 0.012,
+    "ahead": 0.005,
+    "n_done": 0.005,
+    "elapsed": 0.004,
+    "has_current": 0.003,
+    "on_break": 0.002,
+    "self_priority": 0.001
+  }
+}

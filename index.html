@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="style.css">
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="eta-model.js"></script>
 </head>
 <body>
 <header class="topbar">
@@ -188,13 +189,52 @@ function avgConsult(docId) {
   const last = d.slice(-8); // rolling average of the most recent consultations
   return Math.max(2, Math.round(last.reduce((s, t) => s + (t.doneAt - t.startAt), 0) / last.length / MIN));
 }
+// Wait-time estimate. Uses the trained model in eta-model.js (see ml/train.py) and falls back to
+// the simple formula "people ahead x average consultation time" if the model is missing.
 function eta(t) {
   const q = queue(t.doctorId), idx = q.findIndex(x => x.id === t.id);
   const cur = serving(t.doctorId), avg = avgConsult(t.doctorId);
   let mins = idx * avg;
   if (cur) mins += Math.max(1, avg - Math.round((Date.now() - cur.startAt) / MIN));
   if (doc(t.doctorId).onBreak) mins += 10;
-  return { ahead: idx + (cur ? 1 : 0), mins, at: new Date(Date.now() + mins * MIN), total: q.length };
+  const ai = aiEta(t);
+  if (ai) mins = ai.mins;
+  return { ahead: idx + (cur ? 1 : 0), mins, lo: ai && ai.lo, hi: ai && ai.hi, ai: !!ai, at: new Date(Date.now() + mins * MIN), total: q.length };
+}
+
+/* ================= AI WAIT-TIME MODEL ================= */
+// The 15 inputs, in the same order and computed the same way as features() in ml/sim.py
+function etaFeatures(t) {
+  const q = queue(t.doctorId), pos = q.findIndex(x => x.id === t.id), cur = serving(t.doctorId), d = doc(t.doctorId);
+  const now = Date.now(), elapsed = cur ? (now - cur.startAt) / MIN : 0;
+  const durs = S.tokens.filter(x => x.doctorId === t.doctorId && x.status === 'done' && x.startAt && x.doneAt)
+    .sort((a, b) => a.doneAt - b.doneAt).map(x => (x.doneAt - x.startAt) / MIN);
+  let roll = +d.avg, avgR = +d.avg;
+  if (durs.length >= 2) { const last = durs.slice(-8); roll = last.reduce((a, b) => a + b, 0) / last.length; avgR = Math.max(2, Math.round(roll)); }
+  const rule = pos * avgR + (cur ? Math.max(1, avgR - Math.round(elapsed)) : 0) + (d.onBreak ? 10 : 0);
+  const clock = new Date(now);
+  return [
+    pos + (cur ? 1 : 0), pos, q.slice(0, pos).filter(x => x.arrived).length, cur ? 1 : 0, elapsed, roll, +d.avg,
+    Math.min(durs.length, 30), clock.getHours() + clock.getMinutes() / 60 + clock.getSeconds() / 3600, d.onBreak ? 1 : 0,
+    q.length, t.arrived ? 1 : 0, t.priority, (now - t.createdAt) / MIN, rule,
+  ];
+}
+// Gradient-boosted trees: start from init and add learning-rate x leaf value of every tree
+function treeSum(m, x) {
+  let s = m.init;
+  for (const [f, thr, left, right, val] of m.trees) {
+    let i = 0;
+    while (f[i] >= 0) i = x[f[i]] <= thr[i] ? left[i] : right[i];
+    s += m.lr * val[i];
+  }
+  return s;
+}
+function aiEta(t) {
+  const M = window.ETA_MODEL; if (!M || t.status !== 'waiting') return null;
+  const x = etaFeatures(t);
+  const mid = Math.max(0, treeSum(M.p50, x));
+  const lo = Math.min(mid, Math.max(0, treeSum(M.p10, x))), hi = Math.max(mid, treeSum(M.p90, x));
+  return { mins: Math.round(mid), lo: Math.floor(lo), hi: Math.ceil(hi) };
 }
 function newTokenObj({ name, phone, doctorId, priority = 0, source = 'online', arrived = true }) {
   return { id: uid() + uid(), no: 0, prefix: doc(doctorId).prefix, doctorId, name: String(name).trim().slice(0, 60) || 'Patient',
@@ -332,9 +372,10 @@ patient() {
         <div><b class="mono">~${e.mins}m</b><span>estimated wait</span></div>
         <div><b class="mono">${fmtTime(e.at)}</b><span>your turn around</span></div>
       </div>
+      ${e.ai ? `<div class="ai-note">🤖 AI estimate · most likely between <b>${e.lo}</b> and <b>${e.hi} min</b></div>` : ''}
       <div class="bar"><i style="width:${Math.max(4, pct)}%"></i></div>
       <div class="small muted">Now serving: <b>${cur ? label(cur) : '—'}</b>${d.onBreak ? ' · doctor is on a short break' : ''}</div>
-      ${!t.arrived ? `<p class="small" style="margin:14px 0 0">${e.mins > 20 ? `No need to come yet. Leave about <b>${Math.max(0, e.mins - 20)} min</b> from now.` : 'Your turn is coming up. Please head to the clinic now.'}</p>` : ''}
+      ${!t.arrived ? `<p class="small" style="margin:14px 0 0">${(e.ai ? e.lo : e.mins) > 20 ? `No need to come yet. Leave about <b>${(e.ai ? e.lo : e.mins) - 20} min</b> from now.` : 'Your turn is coming up. Please head to the clinic now.'}</p>` : ''}
     </div>
     <div class="row" style="margin-top:12px">
       ${!t.arrived ? `<button class="btn primary" onclick="arrive('${t.id}')">I'm at the clinic</button>` : ''}
@@ -431,8 +472,8 @@ doctor() {
     </div>
     <div class="card">
       <div class="card-h"><h2>Up next (${q.length})</h2><span class="small muted">Emergency and seniors first; patients not yet at the clinic are skipped automatically</span></div>
-      ${q.length ? `<table><thead><tr><th>#</th><th>Token</th><th>Patient</th><th></th><th>Waiting</th></tr></thead><tbody>
-        ${q.map((t, i) => `<tr><td class="muted">${i + 1}</td><td class="tok">${label(t)}</td><td>${esc(t.name)}</td><td>${prioPill(t.priority)} ${t.arrived ? '' : '<span class="pill away">Not arrived</span>'}</td><td class="small mono">${ago(t.createdAt)}</td></tr>`).join('')}
+      ${q.length ? `<table><thead><tr><th>#</th><th>Token</th><th>Patient</th><th></th><th>Waiting</th><th>Expected in</th></tr></thead><tbody>
+        ${q.map((t, i) => { const e = eta(t); return `<tr><td class="muted">${i + 1}</td><td class="tok">${label(t)}</td><td>${esc(t.name)}</td><td>${prioPill(t.priority)} ${t.arrived ? '' : '<span class="pill away">Not arrived</span>'}</td><td class="small mono">${ago(t.createdAt)}</td><td class="small mono">~${e.mins} min${e.ai ? ` <span class="muted">(${e.lo}–${e.hi})</span>` : ''}</td></tr>`; }).join('')}
       </tbody></table>` : '<div class="empty">No one is waiting. Enjoy the quiet ☕</div>'}
     </div>
   </div>`;
@@ -470,6 +511,10 @@ dashboard() {
         return `<tr><td><b>${esc(d.name)}</b><div class="small muted">${esc(d.spec)} · Room ${esc(d.room)}</div></td><td class="mono">${mine.filter(t => t.status === 'done').length}</td><td class="mono">${queue(d.id).length}</td><td class="mono">${avgConsult(d.id)} min</td><td>${r.length ? (r.reduce((s, t) => s + t.rating, 0) / r.length).toFixed(1) + ' ★' : '—'}</td></tr>`; }).join('')}
       </tbody></table></div>
   </div>
+  ${window.ETA_MODEL ? (() => { const m = window.ETA_MODEL.metrics; return `<div class="card ai-card" style="margin-top:18px"><h2>🤖 How wait times are predicted</h2>
+      <div class="muted">A gradient-boosted tree model (trained in Python, running right here in the browser) looks at 15 live signals: people ahead and how many of them are actually at the clinic, how long the current patient has been inside, this doctor's real pace today, breaks, the time of day and more. It also gives a likely range, not just one number.</div>
+      <div class="kpis" style="margin:14px 0 0"><div class="kpi"><span>Average error, old formula</span><b>${m.old_mae} min</b></div><div class="kpi"><span>Average error, AI model</span><b style="color:var(--brand)">${m.ai_mae} min</b></div><div class="kpi"><span>More accurate by</span><b>${m.improvement_pct}%</b></div><div class="kpi"><span>Real wait inside the range</span><b>${m.coverage}%</b></div></div>
+      <div class="small muted" style="margin-top:8px">Tested on ${m.test_days} unseen simulated clinic days. A clinic using MediQueue would retrain it on its own visit history.</div></div>`; })() : ''}
   <div class="grid g2" style="margin-top:18px">
     <div class="card"><h2>Settings</h2>
       <label>Clinic name</label><input value="${esc(S.clinic)}" onchange="S.clinic=this.value;save()">
