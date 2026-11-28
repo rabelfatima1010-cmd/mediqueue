@@ -155,8 +155,8 @@ body.tv main{max-width:none;padding:0}
 .fb:last-child{border:0}
 
 .qrbox{display:flex;gap:16px;align-items:center}
-.qrbox #qr{width:130px;height:130px;flex:none;background:#fff;border:1px solid var(--line);border-radius:12px;padding:6px}
-.qrbox #qr img,.qrbox #qr svg{width:100%;height:100%}
+.qrbox .qr{width:130px;height:130px;flex:none;background:#fff;border:1px solid var(--line);border-radius:12px;padding:6px}
+.qrbox .qr img,.qrbox .qr svg{width:100%;height:100%}
 
 .toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 18px;border-radius:12px;font-weight:600;z-index:60;box-shadow:var(--shadow);animation:up .25s}
 @keyframes up{from{opacity:0;transform:translate(-50%,10px)}}
@@ -166,3 +166,9 @@ body.tv footer.credit{display:none}
 .stars{flex-direction:row-reverse}
 .stars button:hover,.stars button:hover ~ button{color:#f5a623}
 @media(max-width:600px){.topbar{gap:8px;padding:8px 12px}.nav{flex-wrap:nowrap;overflow-x:auto;width:100%}.nav a{padding:6px 10px;font-size:.85rem}.live{display:none}main{padding:16px 12px 40px}.kv b{font-size:1.1rem}.ticket .no{font-size:3.4rem}}
+.live.connecting b,.live.off b,.live.local b{background:#aab4b8;box-shadow:none;animation:none}
+.live.off{color:var(--warn)}
+.phonecard{margin:22px 0;border-color:var(--brand);background:linear-gradient(90deg,var(--brand-l),#fff 60%)}
+.phonecard .qr{width:150px;height:150px}
+.phonecard h2{margin-bottom:6px}
+@media(max-width:600px){.phonecard .qrbox{flex-direction:column;align-items:flex-start}}

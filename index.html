@@ -8,6 +8,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e8a7e'/><text x='16' y='22' font-size='16' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold'>+</text></svg>">
 <link rel="stylesheet" href="style.css">
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 <header class="topbar">
@@ -20,15 +21,19 @@
     <a href="#/dashboard">📊 Dashboard</a>
   </nav>
   <span class="spacer"></span>
-  <span class="live" title="All open tabs update instantly"><b></b>Live sync</span>
+  <span class="live connecting" id="live"><b></b><span>Connecting…</span></span>
 </header>
 <main id="app"></main>
-<footer class="credit">MediQueue demo · data stays in this browser · built by <a id="devLink" href="#" target="_blank" rel="noopener">Rabel Fatima</a></footer>
+<footer class="credit">MediQueue demo · please use made-up names · built by <a id="devLink" href="#" target="_blank" rel="noopener">Rabel Fatima</a></footer>
 
 <script>
 /* ================= SETTINGS ================= */
 const DEVELOPER = { name: 'Rabel Fatima', link: 'https://github.com/rabelfatima1010-cmd' };
 const PUBLIC_URL = 'https://mediqueue-rabel.vercel.app/'; // live demo link, used in the check-in QR code (blank = current page)
+// Cloud sync with Supabase (see supabase/schema.sql). Leave blank to run offline: screens then sync
+// only between tabs of one browser. The publishable (anon) key is meant to be public.
+const SUPABASE_URL = 'https://ezgjktylwqgnvmhcjzae.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_MO4yHo5XsHwifOhivvYA-w_fFPsnTNW';
 
 /* ================= STATE & SYNC ================= */
 const KEY = 'mediqueue.v1';
@@ -62,14 +67,110 @@ function load() {
   try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v === 1) return rollDay(s); } catch (e) {}
   return defaultState();
 }
-let S = load();
-function save(evt = {}) {
-  localStorage.setItem(KEY, JSON.stringify(S));
-  bc && bc.postMessage(evt);
-  render(true);
+
+// Cloud mode: every visitor gets their own demo clinic, identified by ?c=<code> in the link
+let CLOUD = !!(SUPABASE_URL && SUPABASE_KEY && window.supabase);
+const params = new URLSearchParams(location.search);
+const wantSample = params.get('sample') === '1';
+let CLINIC = '';
+if (CLOUD) {
+  CLINIC = (params.get('c') || localStorage.getItem('mediqueue.clinic') || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
+  if (CLINIC.length < 4) CLINIC = Array.from(crypto.getRandomValues(new Uint8Array(10)), b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+  localStorage.setItem('mediqueue.clinic', CLINIC);
+  history.replaceState(null, '', location.pathname + '?c=' + CLINIC + location.hash);
 }
-bc && (bc.onmessage = e => { S = load(); if (e.data && e.data.announce) onAnnounce(e.data.announce); render(); });
-addEventListener('storage', e => { if (e.key === KEY) { S = load(); render(); } });
+let S = CLOUD ? defaultState() : load();
+let ready = !CLOUD;
+let db, chan, synced = {}, clinicSynced = '', lastReset = 0, wasDown = false;
+
+function save(evt = {}) {
+  if (!CLOUD) { localStorage.setItem(KEY, JSON.stringify(S)); bc && bc.postMessage(evt); render(true); return; }
+  render(true);
+  pushChanges().catch(syncError);
+  if (evt.announce && chan) chan.send({ type: 'broadcast', event: 'announce', payload: evt.announce });
+}
+bc && (bc.onmessage = e => { if (CLOUD) return; S = load(); if (e.data && e.data.announce) onAnnounce(e.data.announce); render(); });
+addEventListener('storage', e => { if (!CLOUD && e.key === KEY) { S = load(); render(); } });
+
+/* ================= CLOUD SYNC (Supabase) ================= */
+const clinicFields = s => JSON.stringify({ name: s.clinic, doctors: s.doctors, history: s.history, day: s.day });
+function syncError(e) { console.error(e); toast('Could not save. Check your internet connection.'); }
+function setLive(state) {
+  const el = $('#live'); if (!el) return;
+  el.className = 'live ' + state;
+  el.lastChild.textContent = { on: 'Live sync', off: 'Reconnecting…', local: 'Offline demo' }[state] || 'Connecting…';
+  el.title = state === 'on' ? 'Every phone, tablet and TV with this clinic link updates instantly'
+    : state === 'local' ? 'Screens sync between tabs of this browser only' : '';
+}
+function applyClinic(c) {
+  S.clinic = c.name; S.doctors = c.doctors; S.history = c.history || []; S.day = c.day;
+  clinicSynced = clinicFields(S); lastReset = c.reset_at ? +new Date(c.reset_at) : 0;
+}
+async function fetchTokens() {
+  const { data, error } = await db.from('tokens').select('data').eq('clinic_id', CLINIC).eq('day', S.day);
+  if (error) throw error;
+  S.tokens = data.map(r => r.data); synced = {};
+  S.tokens.forEach(t => synced[t.id] = JSON.stringify(t));
+}
+async function cloudInit() {
+  db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  let { data: c, error } = await db.from('clinics').select('*').eq('id', CLINIC).maybeSingle();
+  if (error) throw error;
+  if (!c) {
+    const d = defaultState();
+    const r = await db.from('clinics').insert({ id: CLINIC, name: d.clinic, doctors: d.doctors, history: [], day: today() }).select().single();
+    if (r.error) throw r.error;
+    c = r.data;
+  }
+  if (c.day !== today()) {
+    // a new day: keep a short summary of the last one and start with an empty queue
+    const old = await db.from('tokens').select('status:data->>status').eq('clinic_id', CLINIC).eq('day', c.day);
+    const rows = old.data || [];
+    const hist = [...(c.history || []), { day: c.day, total: rows.length, served: rows.filter(x => x.status === 'done').length }].slice(-30);
+    const r = await db.from('clinics').update({ day: today(), history: hist }).eq('id', CLINIC).eq('day', c.day).select().maybeSingle();
+    c = r.data || (await db.from('clinics').select('*').eq('id', CLINIC).single()).data;
+  }
+  applyClinic(c);
+  await fetchTokens();
+  chan = db.channel('clinic-' + CLINIC, { config: { broadcast: { self: false } } })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'tokens', filter: 'clinic_id=eq.' + CLINIC }, p => {
+      const row = p.new; if (!row || !row.data || row.day !== S.day) return;
+      const t = row.data, i = S.tokens.findIndex(x => x.id === t.id);
+      if (i >= 0) S.tokens[i] = t; else S.tokens.push(t);
+      synced[t.id] = JSON.stringify(t); render();
+    })
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'clinics', filter: 'id=eq.' + CLINIC }, p => {
+      const resetBefore = lastReset, dayBefore = S.day; applyClinic(p.new);
+      if (lastReset !== resetBefore || S.day !== dayBefore) fetchTokens().then(() => render()).catch(syncError); else render();
+    })
+    .on('broadcast', { event: 'announce' }, m => onAnnounce(m.payload))
+    .subscribe(status => {
+      if (status === 'SUBSCRIBED') {
+        if (wasDown) fetchTokens().then(() => render()).catch(syncError); // catch up on anything missed
+        wasDown = false; setLive('on');
+      } else if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) { wasDown = true; setLive('off'); }
+    });
+}
+async function pushChanges() {
+  const rows = S.tokens.filter(t => synced[t.id] !== JSON.stringify(t))
+    .map(t => ({ id: t.id, clinic_id: CLINIC, day: S.day, data: t, updated_at: new Date().toISOString() }));
+  rows.forEach(r => synced[r.id] = JSON.stringify(r.data));
+  for (let i = 0; i < rows.length; i += 100) {
+    const { error } = await db.from('tokens').upsert(rows.slice(i, i + 100));
+    if (error) { rows.forEach(r => delete synced[r.id]); throw error; }
+  }
+  const cf = clinicFields(S);
+  if (cf !== clinicSynced) {
+    clinicSynced = cf;
+    const { error } = await db.from('clinics').update({ name: S.clinic, doctors: S.doctors, history: S.history }).eq('id', CLINIC);
+    if (error) { clinicSynced = ''; throw error; }
+  }
+}
+async function clearDay() {
+  const { data, error } = await db.rpc('clear_day', { p_clinic: CLINIC, p_day: S.day });
+  if (error) throw error;
+  lastReset = +new Date(data); S.tokens = []; synced = {};
+}
 
 /* ================= QUEUE LOGIC ================= */
 const doc = id => S.doctors.find(d => d.id === id);
@@ -95,13 +196,22 @@ function eta(t) {
   if (doc(t.doctorId).onBreak) mins += 10;
   return { ahead: idx + (cur ? 1 : 0), mins, at: new Date(Date.now() + mins * MIN), total: q.length };
 }
-function createToken({ name, phone, doctorId, priority = 0, source = 'online', arrived = true }) {
-  const d = doc(doctorId);
-  S.counters[doctorId] = (S.counters[doctorId] || 0) + 1;
-  const t = { id: uid(), no: S.counters[doctorId], prefix: d.prefix, doctorId, name: name.trim() || 'Patient', phone: phone || '',
-    priority: +priority, source, arrived: !!arrived, status: 'waiting', createdAt: Date.now() };
-  S.tokens.push(t);
-  return t;
+function newTokenObj({ name, phone, doctorId, priority = 0, source = 'online', arrived = true }) {
+  return { id: uid() + uid(), no: 0, prefix: doc(doctorId).prefix, doctorId, name: String(name).trim().slice(0, 60) || 'Patient',
+    phone: String(phone || '').slice(0, 20), priority: +priority, source, arrived: !!arrived, status: 'waiting', createdAt: Date.now() };
+}
+async function createToken(opts) {
+  const t = newTokenObj(opts);
+  if (CLOUD) {
+    // the server hands out the number, so two phones at the same moment never get the same token
+    const { data, error } = await db.rpc('create_token', { p_clinic: CLINIC, p_day: S.day, p_token: t });
+    if (error) throw error;
+    Object.assign(t, data); synced[t.id] = JSON.stringify(t);
+  } else {
+    S.counters[t.doctorId] = (S.counters[t.doctorId] || 0) + 1; t.no = S.counters[t.doctorId];
+  }
+  if (!tok(t.id)) S.tokens.push(t);
+  return tok(t.id);
 }
 function callNext(docId) {
   const cur = serving(docId);
@@ -178,7 +288,11 @@ home() {
       ${S.doctors.map(d => { const c = serving(d.id); return `<div class="r"><span>Room ${esc(d.room)} · ${esc(d.name)}</span><b>${c ? label(c) : '—'}</b></div>`; }).join('')}
     </div>
   </section>
-  <div class="tip">💡 <b>Try it live:</b> open the <a href="#/display" target="_blank">waiting-room TV</a> in a new window and the <a href="#/patient" target="_blank">patient view</a> in another. Take a token, then press <b>Call next</b> on the doctor screen and watch both update instantly, with a voice announcement on the TV. ${S.tokens.length ? '' : `Or <a href="#" onclick="loadSample();return false">load sample patients</a> to see a busy day.`}</div>
+  ${CLOUD ? `<div class="card phonecard"><div class="qrbox"><div id="qrPhone" class="qr"></div><div>
+    <h2>📲 Try it on your phone</h2>
+    <div class="muted">Scan to open this clinic's patient view on your phone and take a token. Open the <a href="#/display" target="_blank">waiting-room TV</a> here, then press <b>Call next</b> on the <a href="#/doctor">doctor screen</a>: your phone and the TV update together, live.</div>
+    <div class="small muted" style="margin-top:10px">Your demo clinic: <b class="mono">${CLINIC}</b> · share this page's link to open it on any device · <a href="#" onclick="newClinic();return false">start a fresh clinic</a></div>
+  </div></div></div>` : `<div class="tip">💡 <b>Try it live:</b> open the <a href="#/display" target="_blank">waiting-room TV</a> in a new window and the <a href="#/patient" target="_blank">patient view</a> in another. Take a token, then press <b>Call next</b> on the doctor screen and watch both update instantly, with a voice announcement on the TV. ${S.tokens.length ? '' : `Or <a href="#" onclick="loadSample();return false">load sample patients</a> to see a busy day.`}</div>`}
   <div class="grid g3 views">
     ${[['📱', 'patient', 'Patient', 'Take a token, see place in line and ETA, get alerted when it is your turn, rate the visit.'],
        ['🗂️', 'reception', 'Reception', 'Add walk-ins, mark arrivals, set emergency or senior priority, print the check-in QR.'],
@@ -266,7 +380,7 @@ reception() {
       </form>
       <div class="card">
         <h2>Check-in QR code</h2>
-        <div class="qrbox"><div id="qr"></div><div class="small muted">Print this for the reception desk and entrance. Patients scan it to take a token from their own phone. <br><button class="btn sm" style="margin-top:8px" onclick="printQr()" type="button">🖨️ Print poster</button></div></div>
+        <div class="qrbox"><div id="qr" class="qr"></div><div class="small muted">Print this for the reception desk and entrance. Patients scan it to take a token from their own phone. <br><button class="btn sm" style="margin-top:8px" onclick="printQr()" type="button">🖨️ Print poster</button></div></div>
       </div>
     </div>
     <div class="card">
@@ -395,6 +509,7 @@ function patientForm() {
         <div style="text-align:right"><b class="mono">${q}</b> <span class="small muted">waiting</span><div class="small muted">${d.onBreak ? 'on break' : '~' + w + ' min'}</div></div></div>`; }).join('')}
     <label>Your name</label><input name="name" required placeholder="Full name" autocomplete="name">
     <label>Phone number <span class="muted">(optional)</span></label><input name="phone" inputmode="tel" placeholder="03xx xxxxxxx">
+    <div class="small muted" style="margin-top:6px">This is a public demo: please use a made-up name and number.</div>
     <label>Where are you now?</label>
     <div class="seg"><button type="button" class="${ui.patientHere ? 'on' : ''}" onclick="ui.patientHere=true;render()">At the clinic</button><button type="button" class="${ui.patientHere ? '' : 'on'}" onclick="ui.patientHere=false;render()">Coming from home</button></div>
     <label class="check"><input type="checkbox" name="senior" ${ui.senior ? 'checked' : ''} onchange="ui.senior=this.checked"> I am 60 or older (priority queue)</label>
@@ -403,17 +518,22 @@ function patientForm() {
 }
 
 /* ================= ACTIONS ================= */
-function takeToken(e) {
-  e.preventDefault(); const f = new FormData(e.target);
-  const t = createToken({ name: f.get('name'), phone: f.get('phone'), doctorId: ui.patientDoc || S.doctors[0].id, priority: f.get('senior') ? 1 : 0, source: 'online', arrived: ui.patientHere });
-  localStorage.setItem('mediqueue.my.' + S.day, t.id); save(); toast(`Your token is ${label(t)}`);
+async function takeToken(e) {
+  e.preventDefault(); const f = new FormData(e.target), btn = e.submitter; if (btn) btn.disabled = true;
+  try {
+    const t = await createToken({ name: f.get('name'), phone: f.get('phone'), doctorId: ui.patientDoc || S.doctors[0].id, priority: f.get('senior') ? 1 : 0, source: 'online', arrived: ui.patientHere });
+    localStorage.setItem('mediqueue.my.' + S.day, t.id); save(); toast(`Your token is ${label(t)}`);
+  } catch (err) { syncError(err); if (btn) btn.disabled = false; }
 }
 function newToken() { localStorage.removeItem('mediqueue.my.' + S.day); render(true); }
-function addWalkin(e) {
-  e.preventDefault(); const f = new FormData(e.target);
-  const t = createToken({ name: f.get('name'), phone: f.get('phone'), doctorId: f.get('doctorId'), priority: f.get('priority'), source: 'walkin', arrived: true });
-  ui.docId = f.get('doctorId'); e.target.reset(); e.target.doctorId.value = ui.docId;
-  save(); toast(`Token ${label(t)} issued to ${t.name}`);
+async function addWalkin(e) {
+  e.preventDefault(); const form = e.target, f = new FormData(form), btn = e.submitter; if (btn) btn.disabled = true;
+  try {
+    const t = await createToken({ name: f.get('name'), phone: f.get('phone'), doctorId: f.get('doctorId'), priority: f.get('priority'), source: 'walkin', arrived: true });
+    ui.docId = f.get('doctorId'); form.reset(); form.doctorId.value = ui.docId;
+    save(); toast(`Token ${label(t)} issued to ${t.name}`);
+  } catch (err) { syncError(err); }
+  if (btn) btn.disabled = false;
 }
 function arrive(id) { tok(id).arrived = true; save(); }
 function bump(id) { const t = tok(id); t.priority = Math.min(2, t.priority + 1); save(); }
@@ -426,19 +546,29 @@ function rate(id, n) { tok(id).rating = n; save(); }
 function setDoc(i, k, v) { S.doctors[i][k] = v; save(); }
 function addDoc() { const n = S.doctors.length + 1; S.doctors.push({ id: 'd' + uid(), name: 'Dr. New Doctor', spec: 'Specialty', room: String(n), prefix: String.fromCharCode(64 + n), avg: 10, onBreak: false }); save(); }
 function removeDoc(i) { const d = S.doctors[i]; if (S.tokens.some(t => t.doctorId === d.id && ['waiting', 'serving'].includes(t.status))) return toast('This doctor still has patients waiting'); if (confirm(`Remove ${d.name}?`)) { S.doctors.splice(i, 1); save(); } }
-function resetAll() { if (confirm('Clear all tokens and settings?')) { localStorage.removeItem('mediqueue.my.' + S.day); S = defaultState(); save(); } }
+async function resetAll() {
+  if (!confirm('Clear all tokens and settings?')) return;
+  localStorage.removeItem('mediqueue.my.' + S.day);
+  const d = defaultState();
+  if (!CLOUD) { S = d; return save(); }
+  try { await clearDay(); S.clinic = d.clinic; S.doctors = d.doctors; S.history = []; save(); } catch (err) { syncError(err); }
+}
+function newClinic() { localStorage.removeItem('mediqueue.clinic'); location.href = location.pathname + '#/'; }
 function startTv() { tvReady = true; chime(); render(); document.documentElement.requestFullscreen?.().catch(() => {}); }
 function printQr() {
   const w = open('', '_blank'); if (!w) return;
   w.document.write(`<html><head><title>Check-in QR</title></head><body style="font-family:system-ui;text-align:center;padding:40px"><h1 style="font-size:40px;margin:0">${esc(S.clinic)}</h1><p style="font-size:22px">Skip the line. Scan to take your token</p><div style="width:360px;margin:20px auto">${qrSvg()}</div><p style="font-size:18px;color:#555">Wait from anywhere. We'll tell you when it's your turn.</p><script>setTimeout(()=>print(),300)<\/script></body></html>`);
   w.document.close();
 }
-const checkinUrl = () => (PUBLIC_URL || location.href.split('#')[0]) + '#/patient';
+const appUrl = view => (PUBLIC_URL || location.href.split(/[?#]/)[0]) + (CLOUD ? '?c=' + CLINIC : '') + '#/' + view;
+const checkinUrl = () => appUrl('patient');
 function qrSvg() {
   if (!window.qrcode) return `<div class="small">${esc(checkinUrl())}</div>`;
   const q = qrcode(0, 'M'); q.addData(checkinUrl()); q.make(); return q.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
 }
-function loadSample() {
+async function loadSample() {
+  try { if (CLOUD) await clearDay(); } catch (err) { return syncError(err); }
+  const mk = o => { const t = newTokenObj(o); S.counters[t.doctorId] = (S.counters[t.doctorId] || 0) + 1; t.no = S.counters[t.doctorId]; S.tokens.push(t); return t; };
   const names = ['Ahmed Raza', 'Fatima Noor', 'Usman Tariq', 'Hina Shah', 'Ali Hassan', 'Zainab Akhtar', 'Hamza Iqbal', 'Maryam Javed', 'Omar Farooq', 'Sana Butt', 'Bilal Qureshi', 'Ayesha Siddiqui', 'Imran Ali', 'Nadia Hussain', 'Kashif Mehmood', 'Rabia Anwar', 'Saad Khan', 'Mehwish Rana', 'Faisal Sheikh', 'Amna Riaz', 'Tariq Jamil', 'Iqra Aslam', 'Danish Malik', 'Sobia Nawaz', 'Waqas Ahmed', 'Komal Zafar', 'Junaid Khan', 'Saima Yousaf', 'Adnan Saleem', 'Lubna Haider', 'Shahid Afridi', 'Noor Fatima', 'Asad Mirza', 'Hira Baig'];
   S.tokens = []; S.counters = {};
   const now = Date.now(), start = now - 4 * 60 * MIN; let k = 0;
@@ -447,7 +577,7 @@ function loadSample() {
     const count = 18 + Math.floor(Math.random() * 6);
     for (let i = 0; i < count; i++) {
       t0 += (d.avg * 0.7 + Math.random() * d.avg * 0.6) * MIN; if (t0 > now - 2 * MIN) break;
-      const t = createToken({ name: names[k++ % names.length], phone: '03' + Math.floor(100000000 + Math.random() * 899999999), doctorId: d.id,
+      const t = mk({ name: names[k++ % names.length], phone: '03' + Math.floor(100000000 + Math.random() * 899999999), doctorId: d.id,
         priority: Math.random() < 0.12 ? 1 : 0, source: Math.random() < 0.6 ? 'online' : 'walkin', arrived: true });
       t.createdAt = t0;
       const startAt = Math.max(clock, t0 + 3 * MIN), dur = (d.avg + (Math.random() * 6 - 3)) * MIN;
@@ -461,7 +591,7 @@ function loadSample() {
     const cur = S.tokens.find(t => t.doctorId === d.id && t.status === 'waiting');
     if (cur) { cur.status = 'serving'; cur.calledAt = cur.startAt = Math.max(cur.createdAt + 3 * MIN, now - 4 * MIN); }
     for (let i = 0; i < 2 + Math.floor(Math.random() * 3); i++) {
-      const t = createToken({ name: names[k++ % names.length], phone: '', doctorId: d.id, priority: i === 0 && Math.random() < 0.3 ? 1 : 0, source: 'online', arrived: Math.random() < 0.6 });
+      const t = mk({ name: names[k++ % names.length], phone: '', doctorId: d.id, priority: i === 0 && Math.random() < 0.3 ? 1 : 0, source: 'online', arrived: Math.random() < 0.6 });
       t.createdAt = now - (12 - i * 3) * MIN;
     }
     if (!serving(d.id)) { const c = queue(d.id).find(t => t.arrived) || queue(d.id)[0]; c.status = 'serving'; c.calledAt = c.startAt = now - 3 * MIN; c.createdAt = Math.min(c.createdAt, now - 15 * MIN); }
@@ -476,6 +606,7 @@ function render(force = false) {
   document.body.classList.toggle('tv', r === 'display');
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#/' + r));
   $('#brandName').textContent = 'MediQueue';
+  if (!ready) { app.innerHTML = '<div class="empty">Connecting to the clinic…</div>'; return; }
   const active = document.activeElement, keep = active && active.name && app.contains(active) ? { name: active.name, val: active.value, start: active.selectionStart } : null;
   const sameView = r === lastRoute; lastRoute = r;
   // don't wipe what someone has typed into a form (live updates and toggles re-draw the page)
@@ -488,6 +619,7 @@ function render(force = false) {
     app.innerHTML = (views[r] || views.home)();
   }
   if (r === 'reception' && $('#qr')) $('#qr').innerHTML = qrSvg();
+  if (r === 'home' && $('#qrPhone')) $('#qrPhone').innerHTML = qrSvg();
 }
 $('#devLink').textContent = DEVELOPER.name; $('#devLink').href = DEVELOPER.link;
 addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
@@ -495,8 +627,17 @@ addEventListener('load', render);
 // refresh clocks, waiting times and ETAs (the TV more often)
 let tick = 0;
 setInterval(() => { tick++; if (route() === 'display' || tick % 3 === 0) render(); }, 5000);
-if (new URLSearchParams(location.search).get('sample') === '1' && !S.tokens.length) loadSample();
+async function boot() {
+  if (CLOUD) {
+    try { await cloudInit(); }
+    catch (e) { console.error(e); CLOUD = false; S = load(); toast('Could not reach the server, running offline on this device'); }
+  }
+  if (!CLOUD) setLive('local');
+  ready = true; render(true);
+  if (wantSample && !S.tokens.length) loadSample();
+}
 render();
+boot();
 </script>
 </body>
 </html>

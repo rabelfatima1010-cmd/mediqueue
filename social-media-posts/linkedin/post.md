@@ -18,12 +18,14 @@ Behind the scenes:
 A few things I'm proud of:
 ✅ Smart ordering: emergency → seniors → arrival time, and patients who haven't arrived yet are skipped automatically
 ✅ ETAs that learn from each doctor's real consultation times during the day
-✅ Every screen syncs in real time, no refresh
-✅ Pure HTML, CSS and JavaScript: no framework, no backend, runs on any phone, tablet or smart TV
+✅ Real-time sync across every phone, tablet and TV with Supabase (Postgres + Realtime): when the doctor presses "Call next", the patient's phone and the TV update in under a second
+✅ Token numbers are handed out by a Postgres function under a lock, so two patients tapping at the same moment never get the same number
+✅ Row-level security, and each demo visitor gets their own private clinic
+✅ Vanilla JavaScript front end, no framework: runs on any phone, tablet or smart TV browser
 
 🔗 Try the live demo: https://mediqueue-rabel.vercel.app
 💻 Code: https://github.com/rabelfatima1010-cmd/mediqueue
-Tip: open the TV screen and the patient view side by side, take a token, then press "Call next" on the doctor screen.
+Tip: open the demo on your laptop, scan the QR code with your phone and take a token, then press "Call next" on the doctor screen and watch your phone.
 
 This is my third project in a series of real business tools, after QR Dine (QR ordering for restaurants) and DocuFlow AI (AI invoice processing).
 
