@@ -18,8 +18,6 @@ Built with JavaScript, Supabase (Postgres + Realtime), Python and scikit-learn, 
 🔗 https://mediqueue-rabel.vercel.app
 💻 https://github.com/rabelfatima1010-cmd/mediqueue
 
-Project #3 in my series of real business tools, after QR Dine and DocuFlow AI.
-
 Run a clinic, lab or hospital? I'd love your feedback 🙌
 
 #MachineLearning #HealthTech #Python #WebDevelopment #BuildInPublic

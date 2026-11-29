@@ -33,8 +33,6 @@ A few things I'm proud of:
 💻 Code: https://github.com/rabelfatima1010-cmd/mediqueue
 Tip: open the demo on your laptop, scan the QR code with your phone and take a token, then press "Call next" on the doctor screen and watch your phone.
 
-This is my third project in a series of real business tools, after QR Dine (QR ordering for restaurants) and DocuFlow AI (AI invoice processing).
-
 If you run a clinic, lab or hospital, or know someone who does, I'd love your feedback. 🙌
 
 #MachineLearning #AI #Python #WebDevelopment #JavaScript #HealthTech #Healthcare #Frontend #BuildInPublic #Portfolio #Freelancing #Pakistan
