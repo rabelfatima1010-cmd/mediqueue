@@ -6,8 +6,13 @@ Three real screens side by side, all on the live site and the same demo clinic: 
 the doctor's screen and the waiting-room TV. The script takes a token on the phone, then presses
 "Call next" on the doctor's screen until it's the patient's turn, while captions explain each step.
 
+Sound: only the app's own sounds, lined up with the picture: a soft click on every tap, quiet key
+ticks while typing, the app's three-note chime on every "Call next", and the TV's voice announcement
+("Token A 24, please go to room 1") when the patient is called. The voice is Windows text-to-speech,
+like the browser's announcement on a Windows PC.
+
 Output: social-media-posts/linkedin/mediqueue-demo.mp4 and mediqueue-demo-cover.png
-Needs ffmpeg on PATH and Playwright (uses the installed Microsoft Edge).
+Needs ffmpeg on PATH, NumPy and Playwright (uses the installed Microsoft Edge).
 """
 import functools
 import http.server
@@ -18,9 +23,11 @@ import subprocess
 import tempfile
 import threading
 import time
+import wave
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +35,7 @@ OUT = ROOT / "social-media-posts" / "linkedin"
 LIVE = "https://mediqueue-rabel.vercel.app/"
 GITHUB = "github.com/rabelfatima1010-cmd/mediqueue"
 FPS = 30
+RATE = 48000  # audio sample rate
 
 results = json.loads((ROOT / "ml" / "results.json").read_text())
 ai = results["models"]["Gradient boosting (MediQueue AI)"]["mae"]
@@ -91,7 +99,11 @@ def serve(folder):
 
 class Recorder:
     def __init__(self, page, folder):
-        self.page, self.folder, self.frames = page, folder, []
+        self.page, self.folder, self.frames, self.events = page, folder, [], []
+
+    def sound(self, kind, delay=0.0, **kw):
+        """Play a sound when the next frame appears (plus delay seconds)."""
+        self.events.append((len(self.frames), delay, kind, kw))
 
     def shoot(self, dur=None):
         p = self.folder / f"f{len(self.frames):05d}.png"
@@ -141,6 +153,7 @@ def main():
                 b = loc.bounding_box()
                 page.evaluate("([x,y]) => ripple(x,y)", [b["x"] + b["width"] / 2, b["y"] + b["height"] / 2])
                 rec.shoot(); rec.shoot()
+                rec.sound("click")
                 loc.click()
                 for _ in range(frames):
                     rec.shoot()
@@ -158,6 +171,11 @@ def main():
             frame("phone").wait_for_function("typeof ready !== 'undefined' && ready && S.tokens.length > 20", timeout=30000)
             for f in ("phone", "doctor", "tv"):
                 frame(f).wait_for_function("document.querySelector('#live')?.textContent === 'Live sync'", timeout=30000)
+            # use the doctor with the most patients already at the clinic, so the queue visibly moves
+            busiest = frame("phone").evaluate("""S.doctors.map(d => [d.id, queue(d.id).filter(t => t.arrived).length])
+                .sort((a, b) => b[1] - a[1])[0][0]""")
+            frame("doctor").locator("select").first.select_option(busiest)
+            frame("phone").evaluate("id => { ui.patientDoc = id; render(true); }", busiest)
             time.sleep(2.6)  # let the "sample day loaded" toast go
 
             # title
@@ -174,6 +192,7 @@ def main():
             page.evaluate("([x,y]) => ripple(x,y)", [b["x"] + 60, b["y"] + b["height"] / 2])
             name.click()
             for ch in "Sara Ahmed":
+                rec.sound("key")
                 name.type(ch)
                 rec.shoot(dur=0.09)
             rec.still(0.4)
@@ -191,16 +210,28 @@ def main():
             page.evaluate("mark(null)")
 
             # 3. doctor calls next, everything updates live
-            doctor = frame("doctor")
+            doctor, tv = frame("doctor"), frame("tv")
             page.evaluate("cap(3, 'The doctor presses “Call next”…', '…and the TV and the patient\\'s phone update instantly')")
             rec.still(0.8)
             for i in range(8):
                 if phone.evaluate("tok(myTokenId()).status") == "serving":
                     break
-                tap(doctor.locator("button.btn.primary.big"), frames=1)
+                now_serving = "id => serving(id) ? label(serving(id)) : ''"
+                before = tv.evaluate(now_serving, busiest)
+                tap(doctor.locator("button.btn.primary.big"), frames=0)
+                end = time.time() + 6
+                while time.time() < end and tv.evaluate(now_serving, busiest) == before:
+                    rec.shoot()  # the new number travels to the TV through Supabase
+                rec.sound("chime")  # the TV shows the new token on the next frame: chime, like the real TV
                 if i == 0:
                     page.evaluate("cap(3, 'The doctor presses “Call next”…', '…and the TV and the patient\\'s phone update instantly (Supabase Realtime)')")
                 rec.hold(2.3)
+
+            # the last call was the patient's: the TV announces it (the app speaks 0.6 s after the chime)
+            prefix, num, room = phone.evaluate("(t => [t.prefix, t.no, doc(t.doctorId).room])(tok(myTokenId()))")
+            last_chime = [e for e in rec.events if e[2] == "chime"][-1]
+            spoken = f"Token {prefix} {num}, please go to room {room}"
+            rec.events.append((last_chime[0], last_chime[1] + 0.6, "voice", {"text": spoken}))
 
             # 4. your turn
             page.evaluate("cap(4, 'It\\'s your turn!', 'The phone alerts the patient and the TV calls the token with a voice announcement')")
@@ -225,12 +256,73 @@ def main():
     lines.append(f"file '{items[-1][0].as_posix()}'")
     lst.write_text("\n".join(lines), encoding="utf-8")
     total = sum(d for _, d in items)
+    starts = np.concatenate([[0], np.cumsum([d for _, d in items])])
+    audio = work / "audio.wav"
+    write_audio(audio, total, [(starts[min(i, len(items))] + delay, kind, kw) for i, delay, kind, kw in rec.events], work)
     out = OUT / "mediqueue-demo.mp4"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-i", str(audio),
                     "-vf", f"fps={FPS},fade=t=in:st=0:d=0.4,fade=t=out:st={total - 0.5:.2f}:d=0.5,format=yuv420p",
-                    "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-movflags", "+faststart", str(out)], check=True)
-    print(f"wrote {out.relative_to(ROOT)} ({total:.1f}s, {len(items)} frames, {out.stat().st_size / 1e6:.1f} MB)")
+                    "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-c:a", "aac", "-b:a", "160k", "-shortest",
+                    "-movflags", "+faststart", str(out)], check=True)
+    kinds = {}
+    for _, _, k, _ in rec.events:
+        kinds[k] = kinds.get(k, 0) + 1
+    print(f"wrote {out.relative_to(ROOT)} ({total:.1f}s, {len(items)} frames, {out.stat().st_size / 1e6:.1f} MB) sounds: {kinds}")
     shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------- sound ----------
+def chime():
+    """The app's chime(): sine notes 660, 880, 990 Hz, 0.18 s apart, each fading out over 0.5 s."""
+    out = np.zeros(int(RATE * 0.95))
+    for i, f in enumerate((660, 880, 990)):
+        t = np.arange(int(RATE * 0.55)) / RATE
+        env = np.where(t < 0.02, 0.0001 * (0.3 / 0.0001) ** (t / 0.02), 0.3 * (0.0001 / 0.3) ** ((t - 0.02) / 0.48))
+        env[t > 0.5] = 0
+        a = int(RATE * 0.18 * i)
+        out[a:a + len(t)] += np.sin(2 * np.pi * f * t) * env
+    return out
+
+
+def click():
+    t = np.arange(int(RATE * 0.03)) / RATE
+    return 0.25 * np.sin(2 * np.pi * 1800 * t) * np.exp(-t * 180) + 0.08 * np.random.default_rng(1).standard_normal(len(t)) * np.exp(-t * 300)
+
+
+def key():
+    t = np.arange(int(RATE * 0.02)) / RATE
+    return 0.06 * np.random.default_rng(2).standard_normal(len(t)) * np.exp(-t * 400)
+
+
+def voice(text, work):
+    """Windows text-to-speech (System.Speech), saved to a WAV and resampled to RATE."""
+    wav = work / "voice.wav"
+    ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+          "try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Female) } catch {}; $s.Rate = -1; "
+          f"$s.SetOutputToWaveFile('{wav}'); $s.Speak('{text}'); $s.Dispose()")
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True)
+    with wave.open(str(wav)) as w:
+        sr, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16 if sw == 2 else np.uint8).astype(float)
+    if ch > 1:
+        data = data.reshape(-1, ch).mean(axis=1)
+    data = data / (32768 if sw == 2 else 128)
+    n = int(len(data) * RATE / sr)
+    return 0.9 * np.interp(np.linspace(0, len(data) - 1, n), np.arange(len(data)), data)
+
+
+def write_audio(path, total, events, work):
+    track = np.zeros(int(RATE * (total + 1)))
+    for at, kind, kw in events:
+        clip = {"chime": chime, "click": click, "key": key}[kind]() if kind != "voice" else voice(kw["text"], work)
+        a = max(0, int(at * RATE))
+        b = min(len(track), a + len(clip))
+        track[a:b] += clip[:b - a]
+    peak = np.abs(track).max() or 1
+    track = track / max(peak, 1.0) * 0.9
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)
+        w.writeframes((track * 32767).astype(np.int16).tobytes())
 
 
 if __name__ == "__main__":
