@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MediQueue carousel</title>
+<style>
+@page { size: 1080px 1350px; margin: 0 }
+* { box-sizing: border-box }
+html, body { margin: 0; background: #ccc }
+body { font-family: Inter, "Segoe UI", system-ui, sans-serif; color: #0f2a33 }
+.slide { width: 1080px; height: 1350px; position: relative; overflow: hidden; background: #f4f7f8; padding: 90px 80px 120px; page-break-after: always; display: flex; flex-direction: column }
+.slide.dark { background: linear-gradient(150deg, #0a6b62, #06232a 70%); color: #fff }
+.foot { position: absolute; left: 80px; right: 80px; bottom: 48px; display: flex; justify-content: space-between; font-size: 24px; color: #5d7480; font-weight: 600 }
+.dark .foot { color: #8fd8cc }
+.brand { display: flex; align-items: center; gap: 12px }
+.brand i { width: 38px; height: 38px; border-radius: 11px; background: #0e8a7e; color: #fff; display: grid; place-items: center; font-style: normal; font-weight: 900 }
+.dark .brand i { background: #fff; color: #0e8a7e }
+.kicker { font-size: 26px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: #0e8a7e; margin-bottom: 18px }
+.dark .kicker { color: #5ee6d2 }
+h1 { font-size: 84px; line-height: 1.04; margin: 0 0 28px; letter-spacing: -.025em }
+h2 { font-size: 66px; line-height: 1.08; margin: 0 0 30px; letter-spacing: -.02em }
+h1 em, h2 em { font-style: normal; color: #0e8a7e }
+.dark h1 em, .dark h2 em { color: #5ee6d2 }
+p { font-size: 34px; line-height: 1.4; margin: 0 0 22px; color: #3c5560 }
+.dark p { color: #cdeee8 }
+.shot { border-radius: 26px; box-shadow: 0 18px 50px rgba(15,42,51,.18); display: block; background: #fff }
+.phone { border: 12px solid #0f2a33; border-radius: 48px; overflow: hidden; box-shadow: 0 18px 50px rgba(15,42,51,.25); background: #fff }
+.phone img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top }
+.list { display: flex; flex-direction: column; gap: 22px; margin-top: 10px }
+.item { display: flex; gap: 24px; align-items: flex-start; background: #fff; border-radius: 26px; padding: 28px 30px; box-shadow: 0 6px 24px rgba(15,42,51,.07); border: 1px solid #e1e9ec }
+.item .ic { font-size: 48px; line-height: 1; flex: none; width: 60px; text-align: center }
+.item b { display: block; font-size: 34px; margin-bottom: 6px }
+.item span { font-size: 28px; color: #5d7480; line-height: 1.35 }
+.big { font-size: 120px; font-weight: 900; letter-spacing: -.03em; line-height: 1; color: #0e8a7e }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 20px }
+.stat { background: #fff; border-radius: 26px; padding: 22px 26px; border: 1px solid #e1e9ec }
+.stat b { display: block; font-size: 46px; white-space: nowrap; color: #0e8a7e; letter-spacing: -.02em }
+.stat span { font-size: 26px; color: #5d7480; line-height: 1.3; display: block; margin-top: 6px }
+.note { font-size: 24px; color: #5d7480; background: #fff3df; border-radius: 20px; padding: 18px 22px; line-height: 1.38; margin-top: 20px }
+.pill { display: inline-block; background: #e3f4f1; color: #0a6b62; border-radius: 999px; padding: 10px 22px; font-size: 26px; font-weight: 700; margin: 0 10px 12px 0 }
+.dark .pill { background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.25) }
+.swipe { margin-top: auto; font-size: 30px; font-weight: 700; color: #5ee6d2 }
+.compact .list { gap: 14px } .compact .item { padding: 20px 26px } .compact .item span { font-size: 26px }
+#qr svg { width: 100%; height: 100% }
+</style>
+</head>
+<body>
+
+<!-- 1 cover -->
+<section class="slide dark">
+  <div class="kicker">New project · HealthTech · AI</div>
+  <h1>No more crowded waiting rooms.<br><em>Wait from anywhere.</em></h1>
+  <p style="font-size:36px">I built <b style="color:#fff">MediQueue</b>: a smart token &amp; queue system for clinics, with live sync across every device and AI wait-time prediction.</p>
+  <div style="position:relative;flex:1;margin-top:20px">
+    <img class="shot" src="../screenshots/5-tv-display.png" style="position:absolute;left:0;top:60px;width:600px">
+    <div class="phone" style="position:absolute;right:0;top:0;width:300px;height:620px"><img src="../screenshots/2-patient-ticket.png"></div>
+  </div>
+  <div class="swipe">Swipe to see how it works →</div>
+  <div class="foot"><span class="brand"><i>+</i>MediQueue</span><span>Rabel Fatima</span></div>
+</section>
+
+<!-- 2 problem -->
+<section class="slide">
+  <div class="kicker">The problem</div>
+  <h2>A clinic waiting room, every day</h2>
+  <div class="list">
+    <div class="item"><div class="ic">😩</div><div><b>Crowded and stressful</b><span>Everyone waits in the same room, often for an hour or more.</span></div></div>
+    <div class="item"><div class="ic">❓</div><div><b>No idea when it's your turn</b><span>How many people are ahead? 10 minutes or 60?</span></div></div>
+    <div class="item"><div class="ic">🚪</div><div><b>You can't step out</b><span>Leave for a minute and you might miss your name.</span></div></div>
+    <div class="item"><div class="ic">🗂️</div><div><b>Reception juggles it by hand</b><span>Paper tokens, walk-ins, emergencies and seniors, all at once.</span></div></div>
+  </div>
+  <div class="foot"><span class="brand"><i>+</i>MediQueue</span><span>2 / 9</span></div>
+</section>
+
+<!-- 3 solution -->
+<section class="slide">
+  <div class="kicker">The solution</div>
+  <h2>Take a token. <em>Wait anywhere.</em> Get called.</h2>
+  <div style="display:flex;gap:44px;flex:1;align-items:flex-start">
+    <div class="list" style="flex:1">
+      <div class="item"><div class="ic">📱</div><div><b>Scan &amp; take a token</b><span>QR at the clinic, or a link from home</span></div></div>
+      <div class="item"><div class="ic">⏱️</div><div><b>Live place in line</b><span>People ahead, wait and a likely range</span></div></div>
+      <div class="item"><div class="ic">🏠</div><div><b>"Leave in 20 min"</b><span>Coming from home? It tells you when</span></div></div>
+      <div class="item"><div class="ic">🔔</div><div><b>Called on your phone</b><span>And on the TV, with a voice announcement</span></div></div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:24px">
+      <div class="phone" style="width:330px;height:420px"><img src="../screenshots/2-patient-ticket.png"></div>
+      <div class="phone" style="width:330px;height:300px"><img src="../screenshots/7-patient-your-turn.png"></div>
+    </div>
+  </div>
+  <div class="foot"><span class="brand"><i>+</i>MediQueue</span><span>3 / 9</span></div>
+</section>
+
+<!-- 4 screens -->
+<section class="slide">
+  <div class="kicker">One system, five screens</div>
+  <h2>Everyone gets their own screen</h2>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:26px">
+    <div><img class="shot" src="../screenshots/3-reception.png" style="width:100%"><p style="font-size:27px;margin:14px 0 0"><b>🗂️ Reception</b>: walk-ins, arrivals, priority, check-in QR</p></div>
+    <div><img class="shot" src="../screenshots/4-doctor.png" style="width:100%"><p style="font-size:27px;margin:14px 0 0"><b>🩺 Doctor</b>: one tap to call the next patient</p></div>
+    <div><img class="shot" src="../screenshots/5-tv-display.png" style="width:100%"><p style="font-size:27px;margin:14px 0 0"><b>📺 TV</b>: "now serving" with chime &amp; voice</p></div>
+    <div><img class="shot" src="../screenshots/6-dashboard.png" style="width:100%;height:257px;object-fit:cover;object-position:top"><p style="font-size:27px;margin:14px 0 0"><b>📊 Owner</b>: waits, patients per hour, ratings</p></div>
+  </div>
+  <p style="font-size:28px;margin-top:26px">…plus <b>📱 the patient's phone</b>. Smart order: emergency → seniors → arrival time, and patients who aren't at the clinic yet are skipped automatically.</p>
+  <div class="foot"><span class="brand"><i>+</i>MediQueue</span><span>4 / 9</span></div>
+</section>
+
+<!-- 5 realtime -->
+<section class="slide">
+  <div class="kicker">Live on every device</div>
+  <h2>Doctor taps "Call next". <em>Everything updates in under a second.</em></h2>
+  <div style="display:flex;justify-content:space-between;gap:20px;margin-top:10px">
+    <div class="item" style="flex:1;flex-direction:column;align-items:center;text-align:center"><div class="ic">📱</div><b style="font-size:30px">Patients' phones</b></div>
+    <div class="item" style="flex:1;flex-direction:column;align-items:center;text-align:center"><div class="ic">🩺</div><b style="font-size:30px">Doctor &amp; reception</b></div>
+    <div class="item" style="flex:1;flex-direction:column;align-items:center;text-align:center"><div class="ic">📺</div><b style="font-size:30px">Waiting-room TV</b></div>
+  </div>
+  <div style="text-align:center;font-size:54px;color:#0e8a7e;margin:16px 0">⇅</div>
+  <div class="item" style="flex-direction:column;border:3px solid #0e8a7e">
+    <b style="font-size:38px">⚡ Supabase (Postgres + Realtime)</b>
+    <span style="font-size:29px;line-height:1.55">• Every change is pushed to every open screen<br>• The TV announcement travels as a live broadcast<br>• Token numbers come from a Postgres function under a lock: two people tapping at the same moment never get the same number<br>• Row-level security: the app can read, add and edit, never delete<br>• Each demo visitor gets their own private clinic</span>
+  </div>
+  <div class="foot"><span class="brand"><i>+</i>MediQueue</span><span>5 / 9</span></div>
+</section>
+
+<!-- 6 AI why -->
+<section class="slide dark">
+  <div class="kicker">The AI part</div>
+  <h2>"People ahead × average time" <em>is usually wrong</em></h2>
+  <div class="list">
+    <div class="item" style="background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18)"><div class="ic">⚙️</div><div><b style="color:#fff">The average in Settings is often off</b><span style="color:#bfe3dc">and every doctor's pace changes during the day</span></div></div>
+    <div class="item" style="background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18)"><div class="ic">🏃</div><div><b style="color:#fff">Doctors speed up when it's busy</b><span style="color:#bfe3dc">and slow down later in the day</span></div></div>
+    <div class="item" style="background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18)"><div class="ic">☕</div><div><b style="color:#fff">Breaks and lunch</b><span style="color:#bfe3dc">the queue simply stops</span></div></div>
+    <div class="item" style="background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18)"><div class="ic">🚶</div><div><b style="color:#fff">Some people ahead aren't here yet</b><span style="color:#bfe3dc">they get skipped, so you move up faster</span></div></div>
+  </div>
+  <p style="margin-top:30px">So I trained <b style="color:#5ee6d2">gradient-boosted trees</b> (Python, scikit-learn) on <b style="color:#fff">15 live signals</b>, plus two quantile models that give a <b style="color:#fff">likely range</b>: "~18 min, most likely 12 to 25".</p>
+  <div class="foot"><span class="brand"><i>+</i>MediQueue</span><span>6 / 9</span></div>
+</section>
+
+<!-- 7 AI results -->
+<section class="slide">
+  <div class="kicker">The AI part · results</div>
+  <h2>Tested on <em>__TEST_DAYS__ unseen days</em></h2>
+  <img class="shot" src="../screenshots/8-eta-results.png" style="width:100%;padding:14px">
+  <div class="stats">
+    <div class="stat"><b>__OLD__ → __AI__ min</b><span>average error vs. the old formula (__IMP__% lower)</span></div>
+    <div class="stat"><b>__OLD6__ → __AI6__</b><span>minutes of error with 6+ people ahead</span></div>
+    <div class="stat"><b>__COV__%</b><span>of real waits inside the predicted range (built for 80%)</span></div>
+    <div class="stat"><b>131 KB</b><span>model runs in the browser; a test checks it matches Python exactly</span></div>
+  </div>
+  <div class="note">To be upfront: there's no real clinic data yet, so it's trained on a clinic-day simulator I built (__TRAIN_DAYS__ days to train, __TEST_DAYS__ different days to test). A clinic using it would retrain on its own history.</div>
+  <div class="foot"><span class="brand"><i>+</i>MediQueue</span><span>7 / 9</span></div>
+</section>
+
+<!-- 8 tech -->
+<section class="slide compact">
+  <div class="kicker">Under the hood</div>
+  <h2>How it's built</h2>
+  <div class="list">
+    <div class="item"><div class="ic">🎨</div><div><b>Front end</b><span>Vanilla JavaScript, HTML, CSS. No framework. Web Speech API for announcements. Runs on any phone, tablet or smart TV.</span></div></div>
+    <div class="item"><div class="ic">⚡</div><div><b>Back end</b><span>Supabase: Postgres, row-level security, a PL/pgSQL function for token numbers, Realtime.</span></div></div>
+    <div class="item"><div class="ic">🤖</div><div><b>AI</b><span>Python, NumPy, scikit-learn: simulator → features → gradient boosting + quantile models → exported to JSON → runs in JS.</span></div></div>
+    <div class="item"><div class="ic">🧪</div><div><b>Testing</b><span>Playwright drives two browsers as "phone" and "clinic PC" on the live site, plus a browser-vs-Python parity test for the model.</span></div></div>
+    <div class="item"><div class="ic">🚀</div><div><b>Deploy</b><span>Vercel, auto-deploys on every push to GitHub.</span></div></div>
+  </div>
+  <div class="foot"><span class="brand"><i>+</i>MediQueue</span><span>8 / 9</span></div>
+</section>
+
+<!-- 9 CTA -->
+<section class="slide dark">
+  <div class="kicker">Try it yourself</div>
+  <h2>Open it on your laptop, <em>scan the QR with your phone</em>, and press "Call next".</h2>
+  <div style="margin-top:20px">
+    <p style="font-size:30px;margin-bottom:6px">▶ Live demo</p>
+    <p style="font-size:42px;font-weight:800;color:#fff">mediqueue-rabel.vercel.app</p>
+    <p style="font-size:30px;margin:30px 0 6px">💻 Code</p>
+    <p style="font-size:38px;font-weight:800;color:#fff">github.com/rabelfatima1010-cmd/mediqueue</p>
+  </div>
+  <div style="display:flex;align-items:center;gap:30px;margin-top:26px"><div id="qr" style="width:230px;height:230px;background:#fff;border-radius:22px;padding:14px;flex:none"></div><p style="font-size:32px;margin:0;color:#fff">Scan to open the live demo on your phone</p></div>
+  <div style="margin-top:30px"><span class="pill">QR Dine</span><span class="pill">DocuFlow AI</span><span class="pill" style="background:#5ee6d2;color:#06232a;border:0">MediQueue</span></div>
+  <p style="font-size:30px">Project #3 in my series of real business tools.</p>
+  <p style="margin-top:auto;font-size:34px;color:#fff"><b>Run a clinic, lab or hospital?</b> I'd love your feedback. 🙌</p>
+  <div class="foot"><span class="brand"><i>+</i>MediQueue</span><span>Rabel Fatima</span></div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+<script>const q = qrcode(0, "M"); q.addData("https://mediqueue-rabel.vercel.app/"); q.make(); document.getElementById("qr").innerHTML = q.createSvgTag({ cellSize: 6, margin: 0, scalable: true });</script>
+</body>
+</html>

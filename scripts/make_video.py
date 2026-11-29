@@ -149,15 +149,15 @@ def main():
             page.evaluate("u => document.querySelector('iframe[name=doctor]').src = u", f"{LIVE}?c={code}&sample=1#/doctor")
             page.wait_for_function("() => true")
             time.sleep(1)
-            frame("doctor").wait_for_function("ready && S.tokens.length > 20", timeout=30000)
+            frame("doctor").wait_for_function("typeof ready !== 'undefined' && ready && S.tokens.length > 20", timeout=30000)
             page.evaluate("u => document.querySelector('iframe[name=tv]').src = u", f"{LIVE}?c={code}#/display")
             page.evaluate("u => document.querySelector('iframe[name=phone]').src = u", f"{LIVE}?c={code}#/patient")
             time.sleep(1)
-            frame("tv").wait_for_function("ready", timeout=30000)
+            frame("tv").wait_for_function("typeof ready !== 'undefined' && ready", timeout=30000)
             frame("tv").locator("text=Start display").click()
-            frame("phone").wait_for_function("ready && S.tokens.length > 20", timeout=30000)
+            frame("phone").wait_for_function("typeof ready !== 'undefined' && ready && S.tokens.length > 20", timeout=30000)
             for f in ("phone", "doctor", "tv"):
-                frame(f).wait_for_function("document.querySelector('#live').textContent === 'Live sync'", timeout=30000)
+                frame(f).wait_for_function("document.querySelector('#live')?.textContent === 'Live sync'", timeout=30000)
             time.sleep(2.6)  # let the "sample day loaded" toast go
 
             # title
