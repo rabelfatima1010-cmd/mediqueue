@@ -222,16 +222,13 @@ def main():
                 end = time.time() + 6
                 while time.time() < end and tv.evaluate(now_serving, busiest) == before:
                     rec.shoot()  # the new number travels to the TV through Supabase
-                rec.sound("chime")  # the TV shows the new token on the next frame: chime, like the real TV
+                # the TV shows the new token on the next frame: chime, then the TV announces it 0.6 s later
+                prefix, num, room = tv.evaluate("id => (t => [t.prefix, t.no, doc(id).room])(serving(id))", busiest)
+                rec.sound("chime")
+                rec.sound("voice", delay=0.6, text=f"Token {prefix} {num}, please go to room {room}")
                 if i == 0:
                     page.evaluate("cap(3, 'The doctor presses “Call next”…', '…and the TV and the patient\\'s phone update instantly (Supabase Realtime)')")
-                rec.hold(2.3)
-
-            # the last call was the patient's: the TV announces it (the app speaks 0.6 s after the chime)
-            prefix, num, room = phone.evaluate("(t => [t.prefix, t.no, doc(t.doctorId).room])(tok(myTokenId()))")
-            last_chime = [e for e in rec.events if e[2] == "chime"][-1]
-            spoken = f"Token {prefix} {num}, please go to room {room}"
-            rec.events.append((last_chime[0], last_chime[1] + 0.6, "voice", {"text": spoken}))
+                rec.hold(3.4)  # long enough for the announcement to finish before the next call
 
             # 4. your turn
             page.evaluate("cap(4, 'It\\'s your turn!', 'The phone alerts the patient and the TV calls the token with a voice announcement')")
@@ -296,7 +293,7 @@ def key():
 
 def voice(text, work):
     """Windows text-to-speech (System.Speech), saved to a WAV and resampled to RATE."""
-    wav = work / "voice.wav"
+    wav = work / f"voice-{abs(hash(text))}.wav"
     ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
           "try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Female) } catch {}; $s.Rate = -1; "
           f"$s.SetOutputToWaveFile('{wav}'); $s.Speak('{text}'); $s.Dispose()")
