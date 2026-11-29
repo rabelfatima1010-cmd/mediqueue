@@ -133,7 +133,7 @@ body.tv main{max-width:none;padding:0}
 .tvcard .room{font-size:1rem;color:#8fb7bf;text-transform:uppercase;letter-spacing:.1em;font-weight:700}
 .tvcard .doc{font-size:1.35rem;font-weight:700;margin:4px 0 14px}
 .tvcard .lbl{font-size:.85rem;color:#8fb7bf;text-transform:uppercase;letter-spacing:.08em}
-.tvcard .big{font-size:6rem;font-weight:900;color:#5ee6d2;line-height:1.05;font-variant-numeric:tabular-nums}
+.tvcard .big{font-size:min(6rem,7.5vw);white-space:nowrap;font-weight:900;color:#5ee6d2;line-height:1.05;font-variant-numeric:tabular-nums}
 .tvcard .big.idle{color:#3f6b74;font-size:3rem;padding:22px 0}
 .tvcard.flash{animation:flash 1s 4}
 @keyframes flash{50%{background:#0e8a7e;border-color:#5ee6d2}}
